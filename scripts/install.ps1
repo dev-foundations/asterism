@@ -12,6 +12,9 @@
   the service port only from Tailscale addresses (one UAC prompt), adds a Start menu
   entry and the `asterism` command, starts the service and prints this PC's pairing code.
 
+.PARAMETER Hub
+  Optional. A PC that should list this one right away (its name in Tailscale, e.g. davinci),
+  for a machine nobody will sit at. Usually you add machines from the app instead.
 .PARAMETER InstallDir
   Program folder (default %LOCALAPPDATA%\Programs\Asterism). Give uninstall.ps1 the same folder.
 .PARAMETER LocalOnly
@@ -31,6 +34,7 @@
 #>
 [CmdletBinding()]
 param(
+  [string]$Hub,
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Asterism'),
   [int]$Port = 0,
   [switch]$LocalOnly,
@@ -70,6 +74,7 @@ if ($build -lt 17763) { throw "Windows 10 version 1809 (build 17763) or later is
 foreach ($p in 'runtime\node.exe', 'app\dist\daemon\main.js', 'asterism.cmd') {
   if (-not (Test-Path (Join-Path $src $p))) { throw "Run install.ps1 from the extracted release folder ($p is missing)." }
 }
+if ($Hub -and $LocalOnly) { throw '-Hub needs remote access over Tailscale; it cannot be combined with -LocalOnly.' }
 # Both would fail halfway through, after the service was stopped, so refuse before changing anything.
 if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ieq [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')) {
   throw "Run install.ps1 from the extracted release folder, not from the installed copy in $InstallDir. Nothing was changed."
@@ -280,9 +285,16 @@ Info "Running on http://127.0.0.1:$port"
 Write-Host ''
 Write-Host 'Asterism is installed.' -ForegroundColor Green
 Write-Host '  Open it from the Start menu (Asterism) or run:  asterism open'
-if ($cfg.bindTailscale) {
-  Start-Sleep -Seconds 1
+if ($Hub -and $cfg.bindTailscale) {
   Write-Host ''
-  Write-Host 'To manage this PC from another computer, add it there with this pairing code:' -ForegroundColor Yellow
-  & $node $main pair
+  Step "Joining $Hub"
+  & $node $main join $Hub
+  if ($LASTEXITCODE -eq 0) { Write-Host "  Done: open Asterism on $Hub and this PC is in its list." -ForegroundColor Green }
+  else { Write-Warning "Not joined yet. Fix the reason above, then run in a new terminal:  asterism join $Hub" }
+} elseif ($cfg.bindTailscale) {
+  # This PC's name in Tailscale, which is what you pick in Add machine on the other PC.
+  $tsName = try { ((tailscale status --json 2>$null | ConvertFrom-Json).Self.DNSName -split '\.')[0] } catch { $null }
+  if (-not $tsName) { $tsName = $env:COMPUTERNAME.ToLower() }
+  Write-Host ''
+  Write-Host "To use this PC from another one: open Asterism there, Machines > Add machine, and add '$tsName'." -ForegroundColor Yellow
 }

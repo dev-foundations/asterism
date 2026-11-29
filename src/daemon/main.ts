@@ -8,6 +8,8 @@
 //   asterism pair          print this machine's pairing code for another hub
 //   asterism rotate-token  invalidate the pairing code (remote hubs must pair again)
 //   asterism url           print the sign-in URL
+//   asterism join <pc>     let the PC you work from (its Tailscale name) manage this one
+//   asterism version       print the version
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import type { HubState, LocalMachineDetails } from '../shared/protocol.ts';
 import { defaultDataDir, loadConfig } from './config.ts';
 import { APP_VERSION, AlreadyRunningError, startDaemon } from './daemon.ts';
+import { requestJoin } from './join.ts';
 
 const entry = fileURLToPath(import.meta.url);
 const [command = 'help', ...rest] = process.argv.slice(2);
@@ -168,6 +171,16 @@ async function main(): Promise<void> {
       out('Host token rotated. Previously paired hubs are disconnected; pair them again with `asterism pair`.');
       return;
     }
+    case 'join': {
+      const target = rest.find((a) => !a.startsWith('--'));
+      if (!target) fail('which PC should manage this one? Example: asterism join davinci (its name in Tailscale)');
+      const { config } = local();
+      if (!config.bindTailscale) fail('this PC does not accept connections from other machines (bindTailscale is off); reinstall without -LocalOnly');
+      await ensureRunning();
+      const machine = await requestJoin(target, { port: config.port, token: config.hostToken });
+      out(`Joined ${target}: this PC is listed there as "${machine.name}".`);
+      return;
+    }
     case 'version':
     case '--version':
       out(APP_VERSION);
@@ -175,7 +188,12 @@ async function main(): Promise<void> {
     case 'help':
     case '--help':
     case '-h':
-      out(fs.readFileSync(entry, 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      {
+        // The comment block at the top of this file is the help text.
+        const lines = fs.readFileSync(entry, 'utf8').split(/\r?\n/).slice(1);
+        const end = lines.findIndex((l) => !l.startsWith('//'));
+        out(lines.slice(0, end < 0 ? lines.length : end).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      }
       return;
     default:
       fail(`unknown command "${command}" (try: asterism help)`);

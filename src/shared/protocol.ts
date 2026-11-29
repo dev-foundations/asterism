@@ -176,12 +176,27 @@ export type HubEvent =
   | { type: 'machine'; machine: MachineView }
   | { type: 'machine-removed'; id: string };
 
+/**
+ * One of: a pairing code; a host (Tailscale name or IP) alone, for which the hub asks that
+ * machine for access over Tailscale (port defaults to 7420); or host, port and token.
+ */
 export interface AddMachineRequest {
   pairingCode?: string;
   name?: string;
   host?: string;
   port?: number;
   token?: string;
+}
+
+/**
+ * Sent by `asterism join <hub>` to the hub's Tailscale listener (POST /hub/v1/join): "manage
+ * me". The hub connects back to the sender's Tailscale address with this port and host token.
+ */
+export interface JoinRequest {
+  port: number;
+  token: string;
+  /** Display name; the machine's host name when omitted. */
+  name?: string;
 }
 
 export interface UpdateMachineRequest {
@@ -199,6 +214,20 @@ export interface TailnetPeer {
   online: boolean;
   lastSeen?: string;
   self: boolean;
+  /** Version, when this device answers as Asterism on the default port. */
+  asterism?: string;
+  /** It runs Agent Control Center 0.1 (Asterism's former name), which cannot be added by name. */
+  legacy?: boolean;
+}
+
+/**
+ * A machine's answer to POST /access/v1 on its Tailscale listener: a hub that Tailscale
+ * identifies as an allowed user gets the host token, so it can add the machine by name.
+ */
+export interface AccessGrant {
+  machineId: string;
+  port: number;
+  token: string;
 }
 
 export interface LocalMachineDetails {

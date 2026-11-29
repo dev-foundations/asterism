@@ -1,6 +1,6 @@
 {
   "name": "asterism",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Agent-agnostic manager for genuine interactive Codex CLI and Claude Code terminal sessions on local and remote Windows machines over Tailscale.",
   "private": true,
   "type": "module",

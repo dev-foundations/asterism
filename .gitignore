@@ -13,3 +13,5 @@ review/**/*.webm
 review/agents/
 review/mvp/
 review/ui-first-look/
+review/add-a-pc.html
+review/screens/

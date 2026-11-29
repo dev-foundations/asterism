@@ -60,17 +60,24 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.2.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.3.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
-2. On the remote PC, signed in as the user whose CLIs and logins should be used, unzip
-   and run `install.ps1` as above. Approve the firewall prompt.
-3. The installer prints a **pairing code** (`AST1.…`). You can print it again any time
-   with `asterism pair` on that PC.
-4. On the PC you work from: **Add machine** → paste the code → **Test and add**. The
-   machine appears online, with its agents and versions.
+2. On the remote PC, signed in as the user whose CLIs and logins should be used and to
+   Tailscale with the same account as the PC you work from, unzip and run `install.ps1`
+   as above (no options needed). Approve the firewall prompt. At the end it prints the
+   name to use, e.g. `nestor`.
+3. On the PC you work from: **Machines → Add machine**. It lists your Tailscale devices
+   and marks the ones running Asterism: click **Add**, or type the name. The machine
+   appears online, with its agents and versions. Do the same on any other PC that should
+   manage it too: a machine can be in several lists at once.
 
+No code is needed because the machine asks Tailscale who is adding it and hands over its
+access token only to your own devices (see `tailscale.identityCheck` in SECURITY.md). For
+a machine on another Tailscale account, use its pairing code (`asterism pair` there, then
+**Add machine → Pairing code**). For a machine nobody will sit at, `install.ps1 -Hub <pc>`
+(or `asterism join <pc>` later) makes it show up on that PC without opening the app.
 Checking that the agents work there: run `claude` and `codex` once in a normal terminal
 on the remote PC and complete their sign-in. Asterism reuses that login.
 

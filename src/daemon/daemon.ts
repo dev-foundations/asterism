@@ -4,11 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline, type Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { APP_ID } from '../shared/protocol.ts';
+import { APP_ID, type AccessGrant, type JoinRequest } from '../shared/protocol.ts';
 import { AgentRegistry } from './agents.ts';
 import { defaultDataDir, loadConfig, newToken, saveConfig, writeJsonAtomic, type DaemonConfig } from './config.ts';
 import { EnvProvider } from './env.ts';
-import { HttpError, bearerToken, parseCookies, rejectUpgrade, safeEqual, sendError, sendJson } from './http.ts';
+import { HttpError, bearerToken, parseCookies, readJsonBody, rejectUpgrade, safeEqual, sendError, sendJson } from './http.ts';
 import { createHostApi, windowsBuild } from './hostApi.ts';
 import { Hub } from './hub.ts';
 import { createHubApi } from './hubApi.ts';
@@ -40,6 +40,11 @@ export interface StartOptions {
    * check the Tailscale listener applies (tailnet source address, identity, token).
    */
   remoteListenerOnLoopback?: boolean;
+  /**
+   * Tests only: stands in for the Tailscale checks (tailnet address + whois), so loopback
+   * callers can play the part of tailnet peers.
+   */
+  testIdentity?: (address: string | undefined) => { ok: boolean; reason?: string };
   webDir?: string;
   console?: boolean;
   logLevel?: LogLevel;
@@ -182,6 +187,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   const hostHeaderOk = (req: IncomingMessage) => allowedHosts().has((req.headers.host ?? '').toLowerCase());
 
   async function remoteIdentityOk(address: string | undefined): Promise<{ ok: boolean; reason?: string }> {
+    if (opts.testIdentity) return opts.testIdentity(address);
     if (!isTailnetAddress(address)) return { ok: false, reason: 'Only Tailscale peers may connect to this port' };
     const mode = config.tailscale.identityCheck;
     if (mode === 'off') return { ok: true };
@@ -323,6 +329,32 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       return sendError(res, new HttpError(403, identity.reason ?? 'Forbidden'));
     }
     if (url.pathname === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION });
+    if (url.pathname === '/access/v1') {
+      // A hub on one of your own devices wants to manage this machine. Its Tailscale identity
+      // (checked above) is the credential, so it gets the host token; never with checks off.
+      if (req.method !== 'POST') return sendError(res, new HttpError(405, 'Method not allowed'));
+      if (config.tailscale.identityCheck === 'off') {
+        return sendError(res, new HttpError(403, 'This machine does not check Tailscale identities (tailscale.identityCheck is "off"), so it cannot be added by name; use its pairing code instead', 'access-disabled'));
+      }
+      log.info('access granted to a hub', { from: req.socket.remoteAddress });
+      const grant: AccessGrant = { machineId: config.machineId, port, token: config.hostToken };
+      return sendJson(res, 200, grant);
+    }
+    if (url.pathname === '/hub/v1/join') {
+      // No token here: the caller is identified by Tailscale (checked above), which is why
+      // joining needs identity checks on. The hub then connects back to that same address.
+      if (req.method !== 'POST') return sendError(res, new HttpError(405, 'Method not allowed'));
+      if (config.tailscale.identityCheck === 'off') {
+        return sendError(res, new HttpError(403, 'This PC does not check Tailscale identities (tailscale.identityCheck is "off"), so it does not accept joins; add the machine with its pairing code instead', 'join-disabled'));
+      }
+      try {
+        const machine = await hub.join((req.socket.remoteAddress ?? '').replace(/^::ffff:/, ''), await readJsonBody<JoinRequest>(req, 16 * 1024));
+        return sendJson(res, 200, machine);
+      } catch (err) {
+        if (err instanceof HttpError) return sendError(res, err); // the caller's problem, answered, not logged as a failure
+        throw err;
+      }
+    }
     if (!url.pathname.startsWith('/host/v1/')) return sendError(res, new HttpError(404, 'Not found'));
     if (!hostTokenOk(req)) {
       log.warn('remote request with bad token', { from: req.socket.remoteAddress });

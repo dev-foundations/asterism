@@ -22,7 +22,7 @@ uses like a password for that machine.
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
 | Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
-| Remote | `<this PC's Tailscale IPv4>:7420` | Host API only (never the UI or hub API) | Tailnet peers with the host token **and** a passing identity check |
+| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1` and `POST /hub/v1/join` (never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`) |
 
 Nothing listens on the LAN or public interfaces. The installer's firewall rule admits the
 port only from `100.64.0.0/10`, and only for the bundled `node.exe`. Tailscale ACLs can
@@ -52,6 +52,15 @@ narrow it further.
 - **Token**: a random 256-bit `hostToken` per machine, checked in constant time. The
   pairing code carries it. Rotate it with `asterism rotate-token`; every hub then has to pair
   again.
+- **Adding by name** (**Add machine** → a device or its name): the hub asks the machine's
+  Tailscale listener for access (`POST /access/v1`). The machine hands over its host token
+  only after the identity check above (never with `identityCheck: off`), so in practice
+  the token protects against everything except your own Tailscale devices.
+- **Joining** (`asterism join <hub>`, `install.ps1 -Hub`): the machine sends its own port and
+  host token to the hub's Tailscale listener. The hub accepts it only after the identity
+  check above (never with `identityCheck: off`), then connects back to the address the
+  request came from, so a caller can only register itself, never point the hub elsewhere.
+  Joining again (new token) updates the same entry.
 
 **Process**
 - Runs as the signed-in user with a standard (non-elevated) token; there is no SYSTEM

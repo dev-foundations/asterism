@@ -10,7 +10,7 @@ namespace Asterism.Desktop;
 internal sealed class MainForm : Form
 {
     private const string AppTitle = "Asterism";
-    private const string UserAgentSuffix = " AsterismDesktop/0.2.0";
+    private const string UserAgentSuffix = " AsterismDesktop/0.3.0";
 
     private static readonly Color Background = Color.FromArgb(0x0B, 0x0F, 0x19);
     private static readonly Size MinimumLogicalSize = new(960, 600);

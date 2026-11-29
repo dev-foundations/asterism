@@ -2,9 +2,12 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import {
+  DEFAULT_PORT,
   PROTOCOL_VERSION,
   decodePairingCode,
+  type AccessGrant,
   type AddMachineRequest,
+  type JoinRequest,
   type HostEvent,
   type HostInfo,
   type HubState,
@@ -347,6 +350,20 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
   }
 }
 
+/** Asks the Asterism at host:port for its host token (POST /access/v1 on its Tailscale listener). */
+async function requestAccess(host: string, port: number): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch(`http://${hostForUrl(host)}:${port}/access/v1`, { method: 'POST', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  } catch (err) {
+    throw new HttpError(400, `Cannot reach ${host}:${port} (${describeNetworkError(err)}). Is Asterism installed and running there, on your Tailscale network?`, 'machine-unreachable');
+  }
+  const body = (await res.json().catch(() => undefined)) as Partial<AccessGrant> & { error?: string } | undefined;
+  if (res.status === 404) throw new HttpError(400, `${host} runs an older version (Agent Control Center); install the current Asterism there`, 'incompatible');
+  if (!res.ok) throw new HttpError(400, body?.error ?? `${host} answered HTTP ${res.status}`, res.status === 403 ? 'machine-unauthorized' : undefined);
+  return validateToken(body?.token);
+}
+
 function describeNetworkError(err: unknown): string {
   const e = err as { cause?: { code?: string }; code?: string; message?: string; name?: string };
   const code = e?.cause?.code ?? e?.code;
@@ -447,11 +464,66 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
       name ||= p.name;
     } else {
       host = validateHost(req.host);
-      port = validatePort(req.port);
-      token = validateToken(req.token);
+      port = validatePort(req.port ?? DEFAULT_PORT);
+      // Just a name: that machine hands its token over once Tailscale has vouched for this hub.
+      token = typeof req.token === 'string' && req.token.trim() ? validateToken(req.token) : await requestAccess(host, port);
     }
+    const byName = !req.pairingCode && !(typeof req.token === 'string' && req.token.trim());
 
-    const probe = new MachineLink({ id: 'probe', name: name || host, host, port, token, addedAt: Date.now(), isLocal: false });
+    const info = await this.probe(host, port, token);
+    const existing = this.links.get(info.machineId);
+    if (existing?.record.isLocal) throw new HttpError(400, 'This is this computer; it is always in the list', 'local-machine');
+    if (existing && byName) {
+      // Adding by name again (reinstalled there, new token) refreshes the entry.
+      existing.record.host = host;
+      existing.record.port = port;
+      existing.record.token = token;
+      existing.reconnectNow();
+      this.persist();
+      this.emit('machine', existing.view());
+      return existing.view();
+    }
+    if (existing) throw new HttpError(409, `This machine is already in the list as "${existing.record.name}"`, 'duplicate');
+
+    const record: MachineRecord = { id: info.machineId, name: name || info.hostname, host, port, token, addedAt: Date.now(), isLocal: false };
+    const link = this.addLink(record);
+    this.persist();
+    this.opts.log.info('machine added', { id: record.id, host, port });
+    return link.view();
+  }
+
+  /**
+   * A machine asked to be managed by this hub (`asterism join`). `host` is the address the
+   * request came from, already vouched for by Tailscale; the hub connects back to it with the
+   * token the machine sent. A machine that joins again (reinstalled, new token) is updated.
+   */
+  async join(host: string, req: JoinRequest): Promise<MachineView> {
+    const h = validateHost(host);
+    const port = validatePort(req?.port);
+    const token = validateToken(req?.token);
+    const info = await this.probe(h, port, token);
+    const existing = this.links.get(info.machineId);
+    if (existing?.record.isLocal) throw new HttpError(400, 'This computer cannot join itself', 'local-machine');
+    if (existing) {
+      existing.record.host = h;
+      existing.record.port = port;
+      existing.record.token = token;
+      existing.reconnectNow();
+      this.persist();
+      this.emit('machine', existing.view());
+      this.opts.log.info('machine joined again', { id: info.machineId, host: h, port });
+      return existing.view();
+    }
+    const name = (typeof req?.name === 'string' && req.name.trim() ? req.name.trim() : info.hostname).slice(0, 60);
+    const link = this.addLink({ id: info.machineId, name, host: h, port, token, addedAt: Date.now(), isLocal: false });
+    this.persist();
+    this.opts.log.info('machine joined', { id: info.machineId, host: h, port });
+    return link.view();
+  }
+
+  /** Checks that host:port answers as a compatible Asterism host that accepts this token. */
+  private async probe(host: string, port: number, token: string): Promise<HostInfo> {
+    const probe = new MachineLink({ id: 'probe', name: host, host, port, token, addedAt: Date.now(), isLocal: false });
     let info: HostInfo;
     try {
       info = await probe.request<HostInfo>('GET', '/info');
@@ -463,14 +535,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
       throw new HttpError(400, e.message, e.code);
     }
     if (info.protocolVersion !== PROTOCOL_VERSION) throw new HttpError(400, `${host} runs an incompatible version (${info.appVersion})`, 'incompatible');
-    const existing = this.links.get(info.machineId);
-    if (existing) throw new HttpError(409, `This machine is already in the list as "${existing.record.name}"`, 'duplicate');
-
-    const record: MachineRecord = { id: info.machineId, name: name || info.hostname, host, port, token, addedAt: Date.now(), isLocal: false };
-    const link = this.addLink(record);
-    this.persist();
-    this.opts.log.info('machine added', { id: record.id, host, port });
-    return link.view();
+    return info;
   }
 
   update(id: string, patch: UpdateMachineRequest): MachineView {

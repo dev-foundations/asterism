@@ -130,6 +130,10 @@ export function applyHubEvent(e: HubEvent): void {
   if (e.type === 'state') {
     set({ machines: e.state.machines, localMachineId: e.state.localMachineId });
   } else if (e.type === 'machine') {
+    // A machine the list did not have: added here, or joined from that machine.
+    if (!get().machines.some((m) => m.id === e.machine.id)) {
+      toast({ kind: 'success', title: `${e.machine.name} added`, text: 'It is managed from this computer now.' });
+    }
     set((s) => {
       const idx = s.machines.findIndex((m) => m.id === e.machine.id);
       const machines = [...s.machines];

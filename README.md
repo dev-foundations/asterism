@@ -12,8 +12,10 @@ never types for the agent.
 
 ## What it does
 
-- **Machines**: this PC plus any Windows PC on your tailnet. Add one with a pairing
-  code; see online/offline status, latency, OS and which agents are installed.
+- **Machines**: this PC plus any Windows PC on your tailnet. Install Asterism on a PC and
+  add it from **Add machine**, which lists your Tailscale devices running Asterism; Tailscale
+  vouches for both ends, so there is no code to copy. A PC can be managed from several others. See online/offline status, latency, OS and which
+  agents are installed.
 - **Sessions**: create (agent, machine, working folder, name), rename, group by
   project, reconnect, stop, restart, remove. Claude Code, Codex CLI, PowerShell and
   Command Prompt work out of the box; any other CLI can be added in `config.json`.
@@ -36,7 +38,7 @@ Build a release once, then install it on every PC:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.2.0-win-x64.zip
+npm run package          # -> release\Asterism-0.3.0-win-x64.zip
 ```
 
 On each Windows PC, unzip the release and run:
@@ -45,8 +47,8 @@ On each Windows PC, unzip the release and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The PC you work from then shows everything under **Start → Asterism**. Add
-other PCs with the pairing code their installer prints. The full guide, including
+The PC you work from then shows everything under **Start → Asterism**. Install
+it the same way on every other PC, then add them from **Machines → Add machine**. The full guide, including
 remote PCs, updates, uninstalling and troubleshooting, is in
 [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -76,7 +78,7 @@ when `dist/web` or Edge is missing.
 | `test/integration/interactive.test.ts` | Keystrokes and special keys reach the program; truecolour output and the alternate screen render; resizing reaches the program; bell, notifications and titles become status; exit codes; restart; a real PowerShell session; terminate ends the process; Stop and Remove at the same time; frames that are not messages are ignored; unknown agents and missing folders are refused |
 | `test/integration/simultaneous.test.ts` | Two viewers of one session see the same screen and can both type; the active viewer sets the size; six sessions run in parallel without crosstalk; every event subscriber is informed |
 | `test/integration/persistence.test.ts` | A program keeps running with no viewer and is reattached as the same process; PowerShell state survives a dropped connection; restored screen and scrollback are identical; the same through the hub; ephemeral sessions; session records survive a service restart |
-| `test/integration/remote.test.ts` | A hub adds a second daemon by pairing code (token auth), drives its sessions, survives link drops, shows it offline and back online, removes it; token rotation locks out the old token, closes sockets opened with it and keeps this PC online; tokens or hosts that cannot form a request are refused; wrong tokens, non-tailnet callers, cross-site pages, DNS rebinding and off-site sign-in redirects are refused; malformed requests and WebSocket upgrades get 400; sign-in sets an HttpOnly SameSite cookie |
+| `test/integration/remote.test.ts` | A hub adds a machine by name, getting its token from the machine when Tailscale vouches for the hub (refused otherwise); a machine joins a hub in one request; a hub adds a second daemon by pairing code (token auth), drives its sessions, survives link drops, shows it offline and back online, removes it; token rotation locks out the old token, closes sockets opened with it and keeps this PC online; tokens or hosts that cannot form a request are refused; wrong tokens, non-tailnet callers, cross-site pages, DNS rebinding and off-site sign-in redirects are refused; malformed requests and WebSocket upgrades get 400; sign-in sets an HttpOnly SameSite cookie |
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten |
 | `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen |

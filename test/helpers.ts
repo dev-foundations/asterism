@@ -5,7 +5,7 @@ import xtermHeadless from '@xterm/headless';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import { WebSocket } from 'ws';
 import type { AttachClientMessage, AttachServerMessage, CreateSessionRequest, SessionInfo } from '../src/shared/protocol.ts';
-import { startDaemon, type Daemon } from '../src/daemon/daemon.ts';
+import { startDaemon, type Daemon, type StartOptions } from '../src/daemon/daemon.ts';
 
 const { Terminal } = xtermHeadless;
 
@@ -20,7 +20,9 @@ export interface TestDaemon {
 }
 
 /** A real daemon (real ConPTY, real HTTP/WebSocket servers) in a throwaway data dir. */
-export async function startTestDaemon(opts: { remoteListener?: boolean; port?: number; home?: string } = {}): Promise<TestDaemon> {
+export async function startTestDaemon(
+  opts: { remoteListener?: boolean; port?: number; home?: string; testIdentity?: StartOptions['testIdentity'] } = {},
+): Promise<TestDaemon> {
   const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
   const workDir = path.join(home, 'work');
   fs.mkdirSync(workDir, { recursive: true });
@@ -37,7 +39,7 @@ export async function startTestDaemon(opts: { remoteListener?: boolean; port?: n
       }),
     );
   }
-  const daemon = await startDaemon({ dir: home, port: opts.port ?? 0, tailscale: false, remoteListenerOnLoopback: opts.remoteListener });
+  const daemon = await startDaemon({ dir: home, port: opts.port ?? 0, tailscale: false, remoteListenerOnLoopback: opts.remoteListener, testIdentity: opts.testIdentity });
   let closed = false;
   const close = async () => {
     if (closed) return;

@@ -1,6 +1,15 @@
 import { ArrowUp, Check, Copy, FolderOpen, Home, KeyRound, Loader2, Monitor, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { DEFAULT_PORT, decodePairingCode, type AgentInfo, type FsListResponse, type LocalMachineDetails, type TailnetPeer } from '../../shared/protocol.ts';
+import {
+  DEFAULT_PORT,
+  decodePairingCode,
+  type AddMachineRequest,
+  type AgentInfo,
+  type FsListResponse,
+  type LocalMachineDetails,
+  type MachineView,
+  type TailnetPeer,
+} from '../../shared/protocol.ts';
 import { api } from '../lib/api.ts';
 import { copyText } from '../lib/desktop.ts';
 import { MACHINE_LABEL, folderName, timeAgo } from '../lib/format.ts';
@@ -302,15 +311,22 @@ function FolderBrowser({ machineId, start, onPick }: { machineId: string; start:
 
 // ------------------------------------------------------------------ add machine
 
+/** Is this tailnet device already in the machine list? (Added by IP, MagicDNS name or host name.) */
+function isListed(peer: TailnetPeer, machines: MachineView[]): boolean {
+  const names = [peer.ipv4, peer.hostName, peer.dnsName, peer.dnsName?.split('.')[0]].filter(Boolean).map((n) => n!.toLowerCase());
+  return machines.some((m) => names.includes(m.host.toLowerCase()));
+}
+
 function AddMachineDialog() {
-  const [mode, setMode] = useState<'code' | 'manual'>('code');
+  const [mode, setMode] = useState<'devices' | 'code' | 'manual'>('devices');
+  const machines = useStore((s) => s.machines);
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
   const [port, setPort] = useState(String(DEFAULT_PORT));
   const [token, setToken] = useState('');
   const [peers, setPeers] = useState<TailnetPeer[]>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | false>(false);
   const [error, setError] = useState<string>();
 
   useEffect(() => {
@@ -331,17 +347,14 @@ function AddMachineDialog() {
     }
   }
 
-  const submit = async () => {
+  // The hub's machine event announces each new machine (store.ts), however it was added.
+  const add = async (key: string, req: AddMachineRequest, close: boolean) => {
     if (busy) return;
     setError(undefined);
-    setBusy(true);
+    setBusy(key);
     try {
-      const m =
-        mode === 'code'
-          ? await api.addMachine({ pairingCode: code.trim(), name: name.trim() || undefined })
-          : await api.addMachine({ name: name.trim() || undefined, host: host.trim(), port: Number(port), token: token.trim() });
-      toast({ kind: 'success', title: `${m.name} added`, text: 'It is now managed from this computer.' });
-      closeDialog();
+      await api.addMachine(req);
+      if (close) closeDialog();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -349,31 +362,39 @@ function AddMachineDialog() {
     }
   };
 
+  const submit = () => {
+    if (mode === 'devices') return add('typed', { host: host.trim() }, true);
+    if (mode === 'code') return add('code', { pairingCode: code.trim(), name: name.trim() || undefined }, true);
+    return add('manual', { name: name.trim() || undefined, host: host.trim(), port: Number(port), token: token.trim() }, true);
+  };
+
+  const ready = mode === 'code' ? !!code.trim() : mode === 'manual' ? !!host.trim() && !!token.trim() : !!host.trim();
+  const sorted = [...(peers ?? [])].sort(
+    (a, b) => Number(!!b.asterism) - Number(!!a.asterism) || Number(b.online) - Number(a.online) || a.hostName.localeCompare(b.hostName),
+  );
+
   return (
     <Modal
       title="Add machine"
-      subtitle="Manage a Windows machine on your Tailscale network."
+      subtitle="Manage another computer on your Tailscale network."
       icon={<Monitor size={22} color="var(--accent-text)" />}
       onClose={closeDialog}
       footer={
         <>
           <span className="grow" />
           <button className="btn" onClick={closeDialog}>
-            Cancel
+            Close
           </button>
-          <button className="btn primary" onClick={() => void submit()} disabled={busy || (mode === 'code' ? !code.trim() : !host.trim() || !token.trim())}>
-            {busy ? <Loader2 size={15} className="spin" /> : <Plus size={15} />} Test and add
+          <button className="btn primary" onClick={() => void submit()} disabled={!!busy || !ready}>
+            {busy === 'typed' || busy === 'code' || busy === 'manual' ? <Loader2 size={15} className="spin" /> : <Plus size={15} />} Add
           </button>
         </>
       }
     >
-      <div className="field">
-        <div className="muted">
-          1. Install Asterism on the other machine (see <code>docs/INSTALL.md</code>). 2. Run <code>asterism pair</code> there and copy the pairing code. 3. Paste it
-          below. Traffic only travels inside your tailnet, and the code works like a password for that machine.
-        </div>
-      </div>
       <div className="segmented" style={{ marginBottom: 14 }}>
+        <button className={mode === 'devices' ? 'active' : ''} onClick={() => setMode('devices')}>
+          Your devices
+        </button>
         <button className={mode === 'code' ? 'active' : ''} onClick={() => setMode('code')}>
           Pairing code
         </button>
@@ -381,11 +402,64 @@ function AddMachineDialog() {
           Address and token
         </button>
       </div>
-      {mode === 'code' ? (
+      {mode === 'devices' ? (
+        <>
+          <div className="field">
+            <span className="field-label">Machine name</span>
+            <input
+              className="input mono"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && host.trim() && void submit()}
+              placeholder="its name in Tailscale, e.g. nestor"
+              spellCheck={false}
+            />
+            <span className="field-hint">Install Asterism there first; no options needed. Only devices on your own Tailscale account can be added.</span>
+          </div>
+          <div className="field">
+            <span className="field-label">Your Tailscale devices</span>
+            {peers === undefined ? (
+              <div className="faint row">
+                <Loader2 size={15} className="spin" /> Looking for Asterism on your devices…
+              </div>
+            ) : sorted.length === 0 ? (
+              <div className="faint">No other devices found. Is Tailscale connected on this computer?</div>
+            ) : (
+              <div className="device-list">
+                {sorted.map((p) => {
+                  const listed = isListed(p, machines);
+                  return (
+                    <div className="device-row" key={p.ipv4 ?? p.hostName}>
+                      <span className={`dot ${p.online ? 'online' : 'offline'}`} />
+                      <span className="device-name">{p.hostName}</span>
+                      <span className="faint">{p.os}</span>
+                      <span className="grow" />
+                      {listed ? (
+                        <span className="faint row">
+                          <Check size={14} /> In your machines
+                        </span>
+                      ) : p.asterism ? (
+                        <button className="btn small primary" disabled={!!busy} onClick={() => void add(p.hostName, { host: p.ipv4!, name: p.hostName }, false)}>
+                          {busy === p.hostName ? <Loader2 size={14} className="spin" /> : <Plus size={14} />} Add
+                        </button>
+                      ) : p.legacy ? (
+                        <span className="warning-text">Older version: install Asterism there</span>
+                      ) : (
+                        <span className="faint">{p.online ? 'Asterism not found' : 'Offline'}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </>
+      ) : mode === 'code' ? (
         <div className="field">
           <span className="field-label">Pairing code</span>
-          <textarea className="textarea mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="AST1.eyJ2Ijox…" spellCheck={false} autoFocus />
+          <textarea className="textarea mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="AST1.eyJ2Ijox…" spellCheck={false} />
           {preview && <span className={preview.startsWith('⚠') ? 'field-error' : 'field-hint'}>{preview}</span>}
+          <span className="field-hint">For a machine on another Tailscale account: run asterism pair there.</span>
         </div>
       ) : (
         <>
@@ -403,37 +477,14 @@ function AddMachineDialog() {
             <span className="field-label">Access token</span>
             <input className="input mono" value={token} onChange={(e) => setToken(e.target.value)} placeholder="hostToken from the other machine's config.json" spellCheck={false} />
           </div>
-          {peers && peers.length > 0 && (
-            <div className="field">
-              <span className="field-label">Devices on your tailnet</span>
-              <div className="chips">
-                {peers
-                  .filter((p) => p.ipv4)
-                  .slice(0, 12)
-                  .map((p) => (
-                    <button
-                      key={p.ipv4}
-                      className={`chip ${host === p.ipv4 ? 'active' : ''}`}
-                      onClick={() => {
-                        setHost(p.ipv4!);
-                        if (!name) setName(p.hostName);
-                      }}
-                      title={`${p.dnsName ?? ''} ${p.os ?? ''}`}
-                    >
-                      <span className={`dot ${p.online ? 'online' : 'offline'}`} />
-                      {p.hostName}
-                      <span className="faint">{p.os}</span>
-                    </button>
-                  ))}
-              </div>
-            </div>
-          )}
         </>
       )}
-      <div className="field">
-        <span className="field-label">Display name (optional)</span>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Uses the machine's name" maxLength={60} />
-      </div>
+      {mode !== 'devices' && (
+        <div className="field">
+          <span className="field-label">Display name (optional)</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Uses the machine's name" maxLength={60} />
+        </div>
+      )}
       {error && (
         <div className="field-error row">
           <TriangleAlert size={15} /> {error}

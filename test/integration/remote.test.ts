@@ -5,6 +5,7 @@ import { connect } from 'node:net';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodePairingCode, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
+import { requestJoin } from '../../src/daemon/join.ts';
 import { TermClient, createSession, eventually, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let hub: TestDaemon;
@@ -283,5 +284,93 @@ describe('local UI security', () => {
       });
     });
     expect(status).toBe(403);
+  });
+});
+
+describe('joining a hub (asterism join)', () => {
+  const machineIn = async (hubD: TestDaemon, id: string) => (await http<HubState>(hubD.daemon, 'GET', '/api/state')).body.machines.filter((m) => m.id === id);
+
+  test('a machine Tailscale vouches for joins with one request, and joins again after its token changes', async () => {
+    const hubD = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    const machine = await startTestDaemon();
+    try {
+      const target = `127.0.0.1:${hubD.daemon.remoteListenerPort}`;
+      const joined = await requestJoin(target, { port: machine.daemon.port, token: machine.daemon.config.hostToken });
+      expect(joined.id).toBe(machine.daemon.config.machineId);
+      await eventually(async () => (await machineIn(hubD, joined.id))[0]?.status === 'online', 10_000, 'joined machine online');
+
+      // Reinstalled or rotated: joining again updates the same entry instead of adding a second one.
+      await http(machine.daemon, 'POST', '/api/local/rotate-token');
+      const again = await requestJoin(target, { port: machine.daemon.port, token: machine.daemon.config.hostToken });
+      expect(again.id).toBe(joined.id);
+      expect(await machineIn(hubD, joined.id)).toHaveLength(1);
+      await eventually(async () => (await machineIn(hubD, joined.id))[0]?.status === 'online', 10_000, 'online again with the new token');
+    } finally {
+      await machine.cleanup();
+      await hubD.cleanup();
+    }
+  });
+
+  test('joining is refused without a Tailscale identity, with identity checks off, or with a wrong token', async () => {
+    const refusing = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: false, reason: 'Tailscale user someone@else is not allowed on this machine' }) });
+    const accepting = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    const machine = await startTestDaemon();
+    try {
+      const body = { port: machine.daemon.port, token: machine.daemon.config.hostToken };
+      await expect(requestJoin(`127.0.0.1:${refusing.daemon.remoteListenerPort}`, body)).rejects.toThrow(/not allowed/);
+      await expect(requestJoin(`127.0.0.1:${accepting.daemon.remoteListenerPort}`, { ...body, token: 'x'.repeat(43) })).rejects.toThrow(/rejected the connection/);
+      accepting.daemon.config.tailscale.identityCheck = 'off';
+      await expect(requestJoin(`127.0.0.1:${accepting.daemon.remoteListenerPort}`, body)).rejects.toThrow(/does not accept joins/);
+      expect(await machineIn(refusing, machine.daemon.config.machineId)).toHaveLength(0);
+      expect(await machineIn(accepting, machine.daemon.config.machineId)).toHaveLength(0);
+    } finally {
+      await machine.cleanup();
+      await accepting.cleanup();
+      await refusing.cleanup();
+    }
+  });
+});
+describe('adding a machine by name (Tailscale vouches, no code)', () => {
+  const machineIn = async (hubD: TestDaemon, id: string) => (await http<HubState>(hubD.daemon, 'GET', '/api/state')).body.machines.filter((m) => m.id === id);
+
+  test('the hub gets the token from the machine itself, and adding again refreshes the entry', async () => {
+    const machine = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    const hubD = await startTestDaemon();
+    try {
+      const id = machine.daemon.config.machineId;
+      // "127.0.0.1 + port" stands in for "nestor": the request reaches the machine's Tailscale listener.
+      const added = await http<MachineView>(hubD.daemon, 'POST', '/api/machines', { body: { host: '127.0.0.1', port: machine.daemon.remoteListenerPort } });
+      expect(added.status).toBe(200);
+      expect(added.body.id).toBe(id);
+      await eventually(async () => (await machineIn(hubD, id))[0]?.status === 'online', 10_000, 'machine online');
+
+      await http(machine.daemon, 'POST', '/api/local/rotate-token');
+      const again = await http<MachineView>(hubD.daemon, 'POST', '/api/machines', { body: { host: '127.0.0.1', port: machine.daemon.remoteListenerPort } });
+      expect(again.status).toBe(200);
+      expect(await machineIn(hubD, id)).toHaveLength(1);
+      await eventually(async () => (await machineIn(hubD, id))[0]?.status === 'online', 10_000, 'online again with the new token');
+    } finally {
+      await hubD.cleanup();
+      await machine.cleanup();
+    }
+  });
+
+  test('a machine does not hand its token to a caller Tailscale does not vouch for, nor with identity checks off', async () => {
+    const refusing = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: false, reason: 'Tailscale user someone@else is not allowed on this machine' }) });
+    const open = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    open.daemon.config.tailscale.identityCheck = 'off';
+    const hubD = await startTestDaemon();
+    try {
+      const a = await http<{ error: string }>(hubD.daemon, 'POST', '/api/machines', { body: { host: '127.0.0.1', port: refusing.daemon.remoteListenerPort } });
+      expect([a.status, a.body.error]).toEqual([400, 'Tailscale user someone@else is not allowed on this machine']);
+      const b = await http<{ error: string }>(hubD.daemon, 'POST', '/api/machines', { body: { host: '127.0.0.1', port: open.daemon.remoteListenerPort } });
+      expect(b.status).toBe(400);
+      expect(b.body.error).toMatch(/pairing code/);
+      expect((await http<HubState>(hubD.daemon, 'GET', '/api/state')).body.machines).toHaveLength(1);
+    } finally {
+      await hubD.cleanup();
+      await open.cleanup();
+      await refusing.cleanup();
+    }
   });
 });

@@ -4,6 +4,8 @@ import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import {
+  APP_ID,
+  DEFAULT_PORT,
   encodePairingCode,
   type AddMachineRequest,
   type CreateSessionRequest,
@@ -112,7 +114,10 @@ export function createHubApi(deps: HubApiDeps) {
       deps.rotateHostToken();
       return localDetails();
     })
-    .add('GET', '/api/tailscale/peers', async (): Promise<TailnetPeer[]> => (await tailscaleStatus(5_000).catch(() => null))?.peers ?? [])
+    .add('GET', '/api/tailscale/peers', async (): Promise<TailnetPeer[]> => {
+      const peers = (await tailscaleStatus(5_000).catch(() => null))?.peers ?? [];
+      return Promise.all(peers.map(detectAsterism));
+    })
     // ---------------------------------------------------------------- UI layout
     .add('GET', '/api/workspace', () => readJson<unknown>(workspaceFile) ?? {})
     .add('PUT', '/api/workspace', async ({ req }) => {
@@ -227,4 +232,18 @@ export function createHubApi(deps: HubApiDeps) {
   }
 
   return { router, handleUpgrade, close, localDetails };
+}
+
+/** Does this Tailscale device run Asterism on the default port? (Short probe, run in parallel.) */
+async function detectAsterism(peer: TailnetPeer): Promise<TailnetPeer> {
+  if (!peer.online || !peer.ipv4) return peer;
+  try {
+    const res = await fetch(`http://${peer.ipv4}:${DEFAULT_PORT}/healthz`, { signal: AbortSignal.timeout(1_500) });
+    const body = (await res.json()) as { app?: string; version?: string };
+    if (body.app === APP_ID) return { ...peer, asterism: body.version ?? '?' };
+    if (body.app === 'agent-control-center') return { ...peer, legacy: true };
+  } catch {
+    // nothing there, or not reachable
+  }
+  return peer;
 }

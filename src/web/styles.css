@@ -1967,3 +1967,31 @@ body.resizing .xterm {
     grid-template-columns: 0 1fr;
   }
 }
+
+/* Add machine: the person's Tailscale devices, with an Add button where Asterism runs. */
+.device-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.device-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 13.5px;
+}
+.device-row + .device-row {
+  border-top: 1px solid var(--border);
+}
+.device-name {
+  font-weight: 600;
+}
+.device-row .warning-text {
+  color: var(--warning-text);
+  font-size: 12.5px;
+}
