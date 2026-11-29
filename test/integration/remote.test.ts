@@ -1,0 +1,287 @@
+// The remote path: a hub (the computer you sit at) managing a second daemon (a remote
+// machine) with token authentication, plus the listener and UI security checks.
+import { request } from 'node:http';
+import { connect } from 'node:net';
+import { WebSocket } from 'ws';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { encodePairingCode, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
+import { TermClient, createSession, eventually, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+
+let hub: TestDaemon;
+let remote: TestDaemon;
+let remotePort: number;
+
+beforeAll(async () => {
+  hub = await startTestDaemon();
+  remote = await startTestDaemon({ remoteListener: true });
+  remotePort = remote.daemon.port;
+});
+
+afterAll(async () => {
+  await hub?.cleanup();
+  await remote?.cleanup();
+});
+
+async function machine(id: string): Promise<MachineView | undefined> {
+  return (await http<HubState>(hub.daemon, 'GET', '/api/state')).body.machines.find((m) => m.id === id);
+}
+
+function pairingCode(token = remote.daemon.config.hostToken): string {
+  return encodePairingCode({ name: 'remote-pc', host: '127.0.0.1', port: remotePort, token });
+}
+
+describe('remote machines', () => {
+  test('a wrong token is rejected, both when adding and when calling the host directly', async () => {
+    const add = await http<{ error: string; code: string }>(hub.daemon, 'POST', '/api/machines', { body: { pairingCode: pairingCode('not-the-token') } });
+    expect(add.status).toBe(400);
+    expect(add.body.code).toBe('machine-unauthorized');
+    const direct = await http(remote.daemon, 'GET', '/host/v1/info', { token: 'not-the-token' });
+    expect(direct.status).toBe(401);
+    const none = await http(remote.daemon, 'GET', '/host/v1/sessions', { token: null });
+    expect(none.status).toBe(401);
+  });
+
+  test('the hub adds a machine from its pairing code and sees it online', async () => {
+    const add = await http<MachineView>(hub.daemon, 'POST', '/api/machines', { body: { pairingCode: pairingCode() } });
+    expect(add.status).toBe(200);
+    expect(add.body.id).toBe(remote.daemon.config.machineId);
+    expect(add.body.name).toBe('remote-pc');
+    const online = await eventually(async () => {
+      const m = await machine(remote.daemon.config.machineId);
+      return m?.status === 'online' ? m : undefined;
+    });
+    expect(online.info?.agents.find((a) => a.id === 'fixture')?.available).toBe(true);
+    expect(online.latencyMs).toBeGreaterThanOrEqual(0);
+
+    const dup = await http<{ code: string }>(hub.daemon, 'POST', '/api/machines', { body: { pairingCode: pairingCode() } });
+    expect(dup.status).toBe(409);
+  });
+
+  test('sessions on the remote machine are created, driven and listed through the hub', async () => {
+    const mid = remote.daemon.config.machineId;
+    const created = await http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${mid}/sessions`, {
+      body: { agentId: 'fixture', cwd: remote.workDir, name: 'remote-session' },
+    });
+    expect(created.status).toBe(200);
+    expect(remote.daemon.sessions.find(created.body.id)).toBeDefined();
+    expect(hub.daemon.sessions.find(created.body.id)).toBeUndefined();
+
+    const c = await TermClient.viaHub(hub.daemon, mid, created.body.id, { cols: 110, rows: 30 });
+    await c.waitFor('FIXTURE READY 110x30');
+    c.type('echo over-the-wire\r');
+    await c.waitFor('ECHO over-the-wire');
+
+    await eventually(async () => (await machine(mid))?.sessions.some((s) => s.id === created.body.id && s.clients === 1), 10_000, 'hub sees the viewer');
+
+    const renamed = await http<SessionInfo>(hub.daemon, 'PATCH', `/api/machines/${mid}/sessions/${created.body.id}`, { body: { name: 'renamed' } });
+    expect(renamed.body.name).toBe('renamed');
+    await eventually(async () => (await machine(mid))?.sessions.some((s) => s.name === 'renamed'), 10_000, 'rename propagated');
+
+    const transcript = await http<string>(hub.daemon, 'GET', `/api/machines/${mid}/sessions/${created.body.id}/transcript`);
+    expect(transcript.body).toContain('ECHO over-the-wire');
+
+    const folders = await http<{ entries: { name: string }[] }>(hub.daemon, 'GET', `/api/machines/${mid}/fs?path=${encodeURIComponent(remote.home)}`);
+    expect(folders.body.entries.map((e) => e.name)).toContain('work');
+    c.close();
+  });
+
+  test('the remote session survives the hub losing its connection, and the hub reconnects', async () => {
+    const mid = remote.daemon.config.machineId;
+    const created = await http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${mid}/sessions`, { body: { agentId: 'fixture', cwd: remote.workDir } });
+    const c = await TermClient.viaHub(hub.daemon, mid, created.body.id);
+    await c.waitFor('FIXTURE READY');
+    c.type('count\r');
+    await c.waitFor('TICK 2');
+
+    // Simulate the network dropping between the two machines.
+    c.kill();
+    hub.daemon.hub.link(mid).reconnectNow();
+    await sleep(1_000);
+    expect(remote.daemon.sessions.find(created.body.id)?.status).toBe('running');
+    expect(isAlive(created.body.pid!)).toBe(true);
+
+    await eventually(async () => (await machine(mid))?.status === 'online', 15_000, 'hub back online');
+    const again = await TermClient.viaHub(hub.daemon, mid, created.body.id);
+    await again.waitFor(/TICK (1\d|[2-9]\d)/);
+    again.close();
+  });
+
+  test('the machine shows offline while its daemon is down and online when it returns', async () => {
+    const mid = remote.daemon.config.machineId;
+    await remote.close();
+    const offline = await eventually(async () => {
+      const m = await machine(mid);
+      return m?.status === 'offline' ? m : undefined;
+    }, 15_000);
+    expect(offline.error).toBeTruthy();
+
+    remote = await startTestDaemon({ home: remote.home, port: remotePort, remoteListener: true });
+    await eventually(async () => (await machine(mid))?.status === 'online', 40_000, 'machine back online');
+  });
+
+  test('a token or host that cannot form a request is refused and the machine is left as it was', async () => {
+    const mid = remote.daemon.config.machineId;
+    const find = async () => (await http<HubState>(hub.daemon, 'GET', '/api/state')).body.machines.find((m) => m.id === mid)!;
+    const before = await find();
+    // A zero-width space pasted along with the token cannot travel in an HTTP header.
+    const token = await http(hub.daemon, 'PATCH', `/api/machines/${mid}`, { body: { name: 'renamed', token: `${remote.daemon.config.hostToken}​` } });
+    expect(token.status).toBe(400);
+    const host = await http(hub.daemon, 'PATCH', `/api/machines/${mid}`, { body: { host: '1.2.3.4.5' } });
+    expect(host.status).toBe(400);
+    const after = await find();
+    expect([after.name, after.host, after.status]).toEqual([before.name, before.host, 'online']);
+  });
+
+  test('the Tailscale-facing listener refuses callers outside the tailnet even with the right token', async () => {
+    const port = remote.daemon.remoteListenerPort!;
+    const res = await fetch(`http://127.0.0.1:${port}/host/v1/info`, { headers: { authorization: `Bearer ${remote.daemon.config.hostToken}` } });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: string }).error).toMatch(/Only Tailscale peers/);
+    // The UI is never served on that listener.
+    const ui = await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { authorization: `Bearer ${remote.daemon.config.uiToken}` } });
+    expect(ui.status).toBe(403);
+  });
+
+  test('a removed machine disappears from the hub', async () => {
+    const mid = remote.daemon.config.machineId;
+    const del = await http(hub.daemon, 'DELETE', `/api/machines/${mid}`);
+    expect(del.status).toBe(204);
+    expect(await machine(mid)).toBeUndefined();
+    const local = await http(hub.daemon, 'DELETE', `/api/machines/${hub.daemon.config.machineId}`);
+    expect(local.status).toBe(400);
+  });
+});
+
+describe('token rotation', () => {
+  test('rotating the host token locks out the old token and keeps this computer online', async () => {
+    const own = await startTestDaemon();
+    try {
+      const old = own.daemon.config.hostToken;
+      // A viewer that connected with the old token must not keep its terminal.
+      const s = await createSession(own.daemon, { agentId: 'fixture', cwd: own.workDir });
+      const viewer = await TermClient.direct(own.daemon, s.id);
+      await viewer.waitFor('FIXTURE READY');
+      const rotated = await http<{ pairingError?: string }>(own.daemon, 'POST', '/api/local/rotate-token');
+      expect(rotated.status).toBe(200);
+      expect(own.daemon.config.hostToken).not.toBe(old);
+      expect(await eventually(async () => viewer.closeCode, 5_000, 'old-token viewer disconnected')).toBe(4401);
+      expect((await http(own.daemon, 'GET', '/host/v1/info', { token: old })).status).toBe(401);
+      expect((await http(own.daemon, 'GET', '/host/v1/info')).status).toBe(200);
+      await sleep(500);
+      const local = await eventually(async () => {
+        const m = (await http<HubState>(own.daemon, 'GET', '/api/state')).body.machines.find((x) => x.isLocal);
+        return m?.status === 'online' ? m : undefined;
+      }, 10_000, 'local machine online after rotation');
+      expect(local.status).toBe('online');
+    } finally {
+      await own.cleanup();
+    }
+  });
+});
+
+/** Sends a raw WebSocket upgrade request and returns the HTTP status code (or what happened instead). */
+function rawUpgrade(port: number, target: string, token?: string): Promise<string> {
+  return new Promise((resolve) => {
+    let data = '';
+    const sock = connect(port, '127.0.0.1', () => {
+      sock.write(
+        `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          (token ? `Authorization: Bearer ${token}\r\n` : '') +
+          'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+      );
+    });
+    const done = (result: string) => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => done('no answer'), 3_000);
+    sock.on('data', (chunk) => {
+      data += chunk.toString();
+      const m = /^HTTP\/1\.1 (\d{3})/.exec(data);
+      if (m) done(m[1]!);
+    });
+    sock.on('error', () => done('socket error'));
+    sock.on('close', () => done('closed without an answer'));
+  });
+}
+
+describe('local UI security', () => {
+  test('a malformed WebSocket request is answered 400 and the service keeps working', async () => {
+    expect(await rawUpgrade(hub.daemon.port, '//')).toBe('400');
+    expect(await rawUpgrade(hub.daemon.port, '/host/v1/sessions/%E0%A4%A/attach', hub.daemon.config.hostToken)).toBe('400');
+    expect((await http(hub.daemon, 'GET', '/api/state')).status).toBe(200);
+  });
+
+  test('the hub API requires the UI token', async () => {
+    expect((await http(hub.daemon, 'GET', '/api/state', { token: null })).status).toBe(401);
+    expect((await http(hub.daemon, 'GET', '/api/state', { token: hub.daemon.config.hostToken })).status).toBe(401);
+    expect((await http(hub.daemon, 'GET', '/api/state')).status).toBe(200);
+  });
+
+  test('sign-in sets an HttpOnly SameSite cookie and refuses a wrong token', async () => {
+    const bad = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=wrong`, { redirect: 'manual' });
+    expect(bad.status).toBe(401);
+    const good = await fetch(hub.daemon.loginUrl('/sessions'), { redirect: 'manual' });
+    expect(good.status).toBe(302);
+    expect(good.headers.get('location')).toBe('/sessions');
+    const cookie = good.headers.get('set-cookie') ?? '';
+    expect(cookie).toMatch(/HttpOnly/);
+    expect(cookie).toMatch(/SameSite=Strict/);
+    const withCookie = await fetch(`http://127.0.0.1:${hub.daemon.port}/api/state`, { headers: { cookie: cookie.split(';')[0]! } });
+    expect(withCookie.status).toBe(200);
+    const open = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=${encodeURIComponent(hub.daemon.config.uiToken)}&next=//evil.example`, {
+      redirect: 'manual',
+    });
+    expect(open.headers.get('location')).toBe('/');
+    // Browsers drop tabs and newlines from URLs, which would turn "/\t/evil.example" into "//evil.example".
+    for (const next of ['/%09/evil.example', '/%0A/evil.example', '/\\evil.example']) {
+      const tricky = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=${encodeURIComponent(hub.daemon.config.uiToken)}&next=${next}`, {
+        redirect: 'manual',
+      });
+      expect(tricky.headers.get('location')).toBe('/');
+    }
+  });
+
+  test('malformed requests get 400, not an internal error', async () => {
+    const port = hub.daemon.port;
+    expect((await fetch(`http://127.0.0.1:${port}/host/v1/sessions/%E0%A4%A`, { headers: { authorization: `Bearer ${hub.daemon.config.hostToken}` } })).status).toBe(400);
+    const nullBody = await fetch(`http://127.0.0.1:${port}/api/machines`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${hub.daemon.config.uiToken}`, 'content-type': 'application/json' },
+      body: 'null',
+    });
+    expect(nullBody.status).toBe(400);
+    expect((await fetch(`http://127.0.0.1:${port}/%00`)).status).toBe(400);
+  });
+
+  test('cross-site pages and DNS-rebinding hosts are refused', async () => {
+    const base = `http://127.0.0.1:${hub.daemon.port}`;
+    const auth = { authorization: `Bearer ${hub.daemon.config.uiToken}` };
+    // fetch() never sends a custom Host header, so use node:http like a rebinding page would.
+    const rebinding = await new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: hub.daemon.port, path: '/api/state', headers: { ...auth, host: 'evil.example' } }, (res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(rebinding).toBe(421);
+    const csrf = await fetch(`${base}/api/machines`, {
+      method: 'POST',
+      headers: { ...auth, origin: 'https://evil.example', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(csrf.status).toBe(403);
+    const status = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${hub.daemon.port}/api/events`, { headers: { ...auth, origin: 'https://evil.example' } });
+      ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+      ws.on('open', () => {
+        ws.close();
+        resolve(101);
+      });
+    });
+    expect(status).toBe(403);
+  });
+});

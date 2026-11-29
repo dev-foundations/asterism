@@ -1,0 +1,544 @@
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { WebSocket } from 'ws';
+import {
+  PROTOCOL_VERSION,
+  decodePairingCode,
+  type AddMachineRequest,
+  type HostEvent,
+  type HostInfo,
+  type HubState,
+  type MachineStatus,
+  type MachineView,
+  type SessionInfo,
+  type UpdateMachineRequest,
+} from '../shared/protocol.ts';
+import { readJson, writeJsonAtomic } from './config.ts';
+import { HttpError } from './http.ts';
+import type { Logger } from './logger.ts';
+
+export interface MachineRecord {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  token: string;
+  addedAt: number;
+  isLocal: boolean;
+}
+
+const REQUEST_TIMEOUT_MS = 10_000;
+const PING_EVERY_MS = 10_000;
+const MAX_BACKOFF_MS = 30_000;
+
+function hostForUrl(host: string): string {
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+}
+
+export function validateHost(host: unknown): string {
+  const h = typeof host === 'string' ? host.trim() : '';
+  // Hostnames, MagicDNS names, IPv4 and IPv6 literals only: nothing that could smuggle a path.
+  const invalid = () => new HttpError(400, 'Enter a valid host name or Tailscale IP address', 'bad-host');
+  if (!h || h.length > 253 || !/^[a-z0-9.\-:[\]_]+$/i.test(h)) throw invalid();
+  const bare = h.replace(/^\[(.*)\]$/, '$1');
+  // The characters are fine; the URL parser decides the rest ("1.2.3.4.5", "a:b", "[x").
+  try {
+    new URL(`ws://${hostForUrl(bare)}:1/`);
+  } catch {
+    throw invalid();
+  }
+  return bare;
+}
+
+function validateToken(token: unknown): string {
+  const t = typeof token === 'string' ? token.trim() : '';
+  if (!t) throw new HttpError(400, 'The access token is required', 'bad-token');
+  // It travels in an HTTP header, so printable ASCII only: a pasted zero-width space would break every request.
+  if (!/^[\x21-\x7e]+$/.test(t)) throw new HttpError(400, 'The access token contains characters a token cannot have; copy it again', 'bad-token');
+  return t;
+}
+
+/** A host is another machine: check the shape of what it sends before using it. */
+function isHostEvent(value: unknown): value is HostEvent {
+  const e = value as Record<string, unknown> | null;
+  const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
+  if (!isObject(e)) return false;
+  switch (e.type) {
+    case 'hello':
+      return isObject(e.info) && Array.isArray(e.sessions) && e.sessions.every((s) => isObject(s) && typeof s.id === 'string');
+    case 'info':
+      return isObject(e.info);
+    case 'session':
+      return isObject(e.session) && typeof e.session.id === 'string';
+    case 'session-removed':
+      return typeof e.id === 'string';
+    default:
+      return false;
+  }
+}
+
+function validatePort(port: unknown): number {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) throw new HttpError(400, 'Port must be between 1 and 65535', 'bad-port');
+  return p;
+}
+
+/**
+ * The hub's live connection to one machine's daemon: an events WebSocket (status,
+ * sessions, latency) plus authenticated HTTP requests and attach sockets on demand.
+ */
+export class MachineLink extends EventEmitter<{ changed: [] }> {
+  record: MachineRecord;
+  status: MachineStatus = 'connecting';
+  error?: string;
+  latencyMs?: number;
+  lastSeen?: number;
+  info?: HostInfo;
+  readonly sessions = new Map<string, SessionInfo>();
+
+  private ws?: WebSocket;
+  private retryTimer?: NodeJS.Timeout;
+  private pingTimer?: NodeJS.Timeout;
+  private pingSentAt = 0;
+  private awaitingPong = false;
+  private attempt = 0;
+  private stopped = true;
+
+  constructor(record: MachineRecord) {
+    super();
+    this.record = record;
+  }
+
+  get baseUrl(): string {
+    return `http://${hostForUrl(this.record.host)}:${this.record.port}`;
+  }
+
+  view(): MachineView {
+    return {
+      id: this.record.id,
+      name: this.record.name,
+      host: this.record.host,
+      port: this.record.port,
+      isLocal: this.record.isLocal,
+      status: this.status,
+      error: this.error,
+      latencyMs: this.latencyMs,
+      lastSeen: this.lastSeen,
+      addedAt: this.record.addedAt,
+      info: this.info,
+      sessions: [...this.sessions.values()].sort((a, b) => a.createdAt - b.createdAt),
+    };
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.stopPing();
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.terminate();
+  }
+
+  reconnectNow(): void {
+    this.attempt = 0;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.terminate();
+    this.stopPing();
+    if (!this.stopped) this.connect();
+  }
+
+  private setStatus(status: MachineStatus, error?: string): void {
+    if (this.status === status && this.error === error) return;
+    this.status = status;
+    this.error = error;
+    this.emit('changed');
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    if (this.status !== 'online') this.setStatus('connecting', this.error);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(`ws://${hostForUrl(this.record.host)}:${this.record.port}/host/v1/events`, {
+        headers: { authorization: `Bearer ${this.record.token}` },
+        handshakeTimeout: 8_000,
+        perMessageDeflate: false,
+      });
+    } catch (err) {
+      // A saved host or token that cannot form a request (input is validated, older records may not be).
+      this.setStatus('error', `Cannot connect: ${(err as Error).message}`);
+      this.scheduleRetry();
+      return;
+    }
+    this.ws = ws;
+    let failure: { status: MachineStatus; error: string } | undefined;
+
+    ws.on('unexpected-response', (_req, res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => {
+        let message = `HTTP ${res.statusCode}`;
+        try {
+          message = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: string }).error ?? message;
+        } catch {
+          // keep the status line
+        }
+        const auth = res.statusCode === 401 || res.statusCode === 403;
+        failure = { status: auth ? 'unauthorized' : 'error', error: message };
+        ws.terminate();
+      });
+    });
+    ws.on('open', () => {
+      this.lastSeen = Date.now();
+      this.startPing(ws);
+    });
+    ws.on('message', (raw) => {
+      if (this.ws !== ws) return;
+      let event: HostEvent;
+      try {
+        event = JSON.parse(raw.toString()) as HostEvent;
+      } catch {
+        return;
+      }
+      if (!isHostEvent(event)) return;
+      this.lastSeen = Date.now();
+      this.onEvent(event, ws);
+    });
+    ws.on('pong', () => {
+      this.awaitingPong = false;
+      this.lastSeen = Date.now();
+      const latency = Date.now() - this.pingSentAt;
+      if (this.latencyMs === undefined || Math.abs(latency - this.latencyMs) >= 3) {
+        this.latencyMs = latency;
+        this.emit('changed');
+      }
+    });
+    ws.on('error', (err) => {
+      failure ??= { status: 'offline', error: describeNetworkError(err) };
+    });
+    ws.on('close', () => {
+      if (this.ws !== ws) return;
+      this.ws = undefined;
+      this.stopPing();
+      const f = failure ?? { status: 'offline' as MachineStatus, error: 'Connection closed' };
+      if (this.status !== 'incompatible') this.setStatus(f.status, f.error);
+      this.scheduleRetry();
+    });
+  }
+
+  private onEvent(event: HostEvent, ws: WebSocket): void {
+    switch (event.type) {
+      case 'hello': {
+        if (event.info.protocolVersion !== PROTOCOL_VERSION) {
+          this.info = event.info;
+          this.setStatus('incompatible', `Protocol ${event.info.protocolVersion} is not supported (expected ${PROTOCOL_VERSION}); update Agent Control Center on both machines`);
+          ws.close();
+          return;
+        }
+        this.attempt = 0;
+        this.info = event.info;
+        this.sessions.clear();
+        for (const s of event.sessions) this.sessions.set(s.id, s);
+        this.status = 'online';
+        this.error = undefined;
+        this.emit('changed');
+        return;
+      }
+      case 'info':
+        this.info = event.info;
+        this.emit('changed');
+        return;
+      case 'session':
+        this.sessions.set(event.session.id, event.session);
+        this.emit('changed');
+        return;
+      case 'session-removed':
+        this.sessions.delete(event.id);
+        this.emit('changed');
+        return;
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (this.stopped) return;
+    const base = this.status === 'unauthorized' || this.status === 'incompatible' ? MAX_BACKOFF_MS : Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** this.attempt);
+    this.attempt++;
+    const delay = base * (0.8 + Math.random() * 0.4);
+    this.retryTimer = setTimeout(() => this.connect(), delay);
+  }
+
+  private startPing(ws: WebSocket): void {
+    this.stopPing();
+    this.awaitingPong = false;
+    const ping = () => {
+      if (this.awaitingPong) {
+        // No answer to the previous ping: the link is dead even if TCP has not noticed.
+        ws.terminate();
+        return;
+      }
+      this.awaitingPong = true;
+      this.pingSentAt = Date.now();
+      ws.ping();
+    };
+    ping();
+    this.pingTimer = setInterval(ping, PING_EVERY_MS);
+  }
+
+  private stopPing(): void {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = undefined;
+  }
+
+  // ------------------------------------------------------------------ requests
+
+  async request<T>(method: string, pathAndQuery: string, body?: unknown): Promise<T> {
+    const res = await this.fetchRaw(method, pathAndQuery, body);
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+
+  async requestText(pathAndQuery: string): Promise<string> {
+    return (await this.fetchRaw('GET', pathAndQuery)).text();
+  }
+
+  private async fetchRaw(method: string, pathAndQuery: string, body?: unknown): Promise<Response> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/host/v1${pathAndQuery}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.record.token}`,
+          ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      throw new HttpError(502, `${this.record.name} is unreachable: ${describeNetworkError(err)}`, 'machine-unreachable');
+    }
+    if (!res.ok) {
+      let message = `${this.record.name} answered HTTP ${res.status}`;
+      let code: string | undefined;
+      try {
+        const data = (await res.json()) as { error?: string; code?: string };
+        message = data.error ?? message;
+        code = data.code;
+      } catch {
+        // not JSON
+      }
+      throw new HttpError(res.status === 401 || res.status === 403 ? 502 : res.status, message, code ?? (res.status === 401 ? 'machine-unauthorized' : undefined));
+    }
+    return res;
+  }
+
+  openAttach(sessionId: string, search: string): WebSocket {
+    return new WebSocket(`ws://${hostForUrl(this.record.host)}:${this.record.port}/host/v1/sessions/${encodeURIComponent(sessionId)}/attach${search}`, {
+      headers: { authorization: `Bearer ${this.record.token}` },
+      handshakeTimeout: 8_000,
+      perMessageDeflate: false,
+    });
+  }
+}
+
+function describeNetworkError(err: unknown): string {
+  const e = err as { cause?: { code?: string }; code?: string; message?: string; name?: string };
+  const code = e?.cause?.code ?? e?.code;
+  if (e?.name === 'TimeoutError') return 'timed out';
+  switch (code) {
+    case 'ECONNREFUSED':
+      return 'connection refused (is Agent Control Center running there?)';
+    case 'ETIMEDOUT':
+    case 'UND_ERR_CONNECT_TIMEOUT':
+      return 'timed out (is the machine online in Tailscale?)';
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return 'host name not found';
+    case 'EHOSTUNREACH':
+    case 'ENETUNREACH':
+      return 'network unreachable';
+    default:
+      return e?.message ?? String(err);
+  }
+}
+
+interface PersistedMachine {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  token: string;
+  addedAt: number;
+  isLocal?: boolean;
+}
+
+export interface HubOptions {
+  dir: string;
+  log: Logger;
+  local: () => { id: string; name: string; port: number; token: string };
+}
+
+/**
+ * The registry of machines this computer manages, and their live state.
+ * The local machine is always present and reached through 127.0.0.1.
+ */
+export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string] }> {
+  private readonly links = new Map<string, MachineLink>();
+  private readonly file: string;
+  private readonly opts: HubOptions;
+  private localName?: string;
+
+  constructor(opts: HubOptions) {
+    super();
+    this.opts = opts;
+    this.file = path.join(opts.dir, 'machines.json');
+  }
+
+  get localId(): string {
+    return this.opts.local().id;
+  }
+
+  start(): void {
+    const saved = readJson<PersistedMachine[]>(this.file) ?? [];
+    const local = this.opts.local();
+    this.localName = saved.find((m) => m.isLocal)?.name;
+    this.addLink({ id: local.id, name: this.localName ?? local.name, host: '127.0.0.1', port: local.port, token: local.token, addedAt: 0, isLocal: true });
+    for (const m of saved) {
+      if (m.isLocal || m.id === local.id || !m.host || !m.token) continue;
+      this.addLink({ ...m, isLocal: false });
+    }
+  }
+
+  stop(): void {
+    for (const link of this.links.values()) link.stop();
+  }
+
+  state(): HubState {
+    return { machines: [...this.links.values()].map((l) => l.view()), localMachineId: this.localId };
+  }
+
+  link(id: string): MachineLink {
+    const link = this.links.get(id);
+    if (!link) throw new HttpError(404, 'Machine not found', 'machine-not-found');
+    return link;
+  }
+
+  async add(req: AddMachineRequest): Promise<MachineView> {
+    let name = typeof req.name === 'string' ? req.name.trim().slice(0, 60) : '';
+    let host: string;
+    let port: number;
+    let token: string;
+    if (req.pairingCode) {
+      let p;
+      try {
+        p = decodePairingCode(req.pairingCode);
+      } catch (err) {
+        throw new HttpError(400, (err as Error).message, 'bad-pairing-code');
+      }
+      host = validateHost(p.host);
+      port = validatePort(p.port);
+      token = validateToken(p.token);
+      name ||= p.name;
+    } else {
+      host = validateHost(req.host);
+      port = validatePort(req.port);
+      token = validateToken(req.token);
+    }
+
+    const probe = new MachineLink({ id: 'probe', name: name || host, host, port, token, addedAt: Date.now(), isLocal: false });
+    let info: HostInfo;
+    try {
+      info = await probe.request<HostInfo>('GET', '/info');
+    } catch (err) {
+      const e = err as HttpError;
+      if (e.code === 'machine-unauthorized' || /token|unauthori|forbidden|tailscale/i.test(e.message)) {
+        throw new HttpError(400, `${host} rejected the connection: ${e.message}`, 'machine-unauthorized');
+      }
+      throw new HttpError(400, e.message, e.code);
+    }
+    if (info.protocolVersion !== PROTOCOL_VERSION) throw new HttpError(400, `${host} runs an incompatible version (${info.appVersion})`, 'incompatible');
+    const existing = this.links.get(info.machineId);
+    if (existing) throw new HttpError(409, `This machine is already in the list as "${existing.record.name}"`, 'duplicate');
+
+    const record: MachineRecord = { id: info.machineId, name: name || info.hostname, host, port, token, addedAt: Date.now(), isLocal: false };
+    const link = this.addLink(record);
+    this.persist();
+    this.opts.log.info('machine added', { id: record.id, host, port });
+    return link.view();
+  }
+
+  update(id: string, patch: UpdateMachineRequest): MachineView {
+    const link = this.link(id);
+    const name = typeof patch.name === 'string' ? patch.name.trim().slice(0, 60) : undefined;
+    if (name !== undefined && !name) throw new HttpError(400, 'Name cannot be empty');
+    // Validate everything first, so a refused edit leaves the machine exactly as it was.
+    const remote = !link.record.isLocal;
+    const host = remote && patch.host !== undefined ? validateHost(patch.host) : undefined;
+    const port = remote && patch.port !== undefined ? validatePort(patch.port) : undefined;
+    const token = remote && typeof patch.token === 'string' && patch.token.trim() ? validateToken(patch.token) : undefined;
+    if (name) link.record.name = name;
+    if (!remote) {
+      if (name) this.localName = name;
+    } else if (host !== undefined || port !== undefined || token !== undefined) {
+      if (host !== undefined) link.record.host = host;
+      if (port !== undefined) link.record.port = port;
+      if (token !== undefined) link.record.token = token;
+      link.reconnectNow();
+    }
+    this.persist();
+    this.emit('machine', link.view());
+    return link.view();
+  }
+
+  remove(id: string): void {
+    const link = this.link(id);
+    if (link.record.isLocal) throw new HttpError(400, 'This computer cannot be removed', 'local-machine');
+    link.stop();
+    this.links.delete(id);
+    this.persist();
+    this.emit('removed', id);
+  }
+
+  reconnect(id: string): MachineView {
+    const link = this.link(id);
+    if (link.record.isLocal) {
+      // The local record mirrors config (port, token); refresh it before reconnecting.
+      const local = this.opts.local();
+      link.record.port = local.port;
+      link.record.token = local.token;
+    }
+    link.reconnectNow();
+    return link.view();
+  }
+
+  private addLink(record: MachineRecord): MachineLink {
+    const link = new MachineLink(record);
+    let scheduled = false;
+    link.on('changed', () => {
+      if (scheduled) return;
+      scheduled = true;
+      setTimeout(() => {
+        scheduled = false;
+        if (this.links.get(record.id) === link) this.emit('machine', link.view());
+      }, 40);
+    });
+    this.links.set(record.id, link);
+    link.start();
+    return link;
+  }
+
+  private persist(): void {
+    const data: PersistedMachine[] = [...this.links.values()].map((l) =>
+      l.record.isLocal
+        ? { id: l.record.id, name: this.localName ?? l.record.name, host: '', port: 0, token: '', addedAt: 0, isLocal: true }
+        : { id: l.record.id, name: l.record.name, host: l.record.host, port: l.record.port, token: l.record.token, addedAt: l.record.addedAt },
+    );
+    writeJsonAtomic(this.file, data);
+  }
+}

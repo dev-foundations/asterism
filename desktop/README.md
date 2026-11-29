@@ -1,0 +1,50 @@
+# Agent Control Center desktop window
+
+A small native Windows window (WinForms + WebView2) that hosts the daemon's web UI. It exists for one reason: in a
+browser tab, shortcuts such as Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+R, Ctrl+F, Ctrl+L, F5 and Ctrl+Tab belong to the
+browser; here browser accelerator keys are disabled, so they reach the terminal in the page.
+
+It is optional. The same UI works in any browser at `http://127.0.0.1:{port}`. Closing the window never stops the
+daemon; sessions keep running.
+
+## Build
+
+```powershell
+pwsh -File scripts/build-desktop.ps1
+```
+
+This produces `dist/desktop/AgentControlCenter.exe`, a framework-dependent single-file exe for win-x64. The machine
+that runs it needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) and the
+[Microsoft Edge WebView2 Runtime](https://go.microsoft.com/fwlink/p/?LinkId=2124703), which ships with Windows 11.
+Building needs the .NET 10 SDK.
+
+`desktop/tools/make-icon.ps1` regenerates `AgentControlCenter.Desktop/app.ico` and `assets/icon-256.png`.
+
+## Contract with the daemon
+
+- **Data dir:** `%ACC_HOME%` if set, otherwise `%LOCALAPPDATA%\AgentControlCenter`.
+- **`config.json`** (written by the daemon): reads `port` (default 7420) and `uiToken`; other fields are ignored.
+- **`daemon.json`** (rewritten by the daemon on every start): `node`, `entry`, `args`, `cwd` are used to start the
+  daemon again. If it is missing or its `node`/`entry` files no longer exist, the window falls back to the installed
+  layout `<exeDir>\runtime\node.exe <exeDir>\app\dist\daemon\main.js serve` (working dir `<exeDir>\app`).
+- **Health:** `GET http://127.0.0.1:{port}/healthz` must return 200 with `"app": "agent-control-center"`.
+- **Sign-in:** the window navigates to `/auth/login?token={uiToken}&next=%2F`; the daemon sets an HttpOnly cookie and
+  redirects to `/`.
+- **Page to host messages** (`window.chrome.webview.postMessage(obj)`; unknown types are ignored):
+  - `{ "type": "attention", "active": true, "count": 2 }`: flashes the taskbar button while the window is in the
+    background (`active: false` stops it).
+  - `{ "type": "title", "text": "..." }`: window title becomes `"{text} — Agent Control Center"` (just
+    `Agent Control Center` when `text` is empty).
+  - `{ "type": "openExternal", "url": "https://..." }`: opens http/https URLs in the default browser.
+  - `{ "type": "retry" }`: used by the window's own error page to run the startup sequence again.
+
+## Behavior
+
+- One instance per user session (mutex `Local\AgentControlCenter.Desktop`); launching again focuses the open window.
+- Startup: read `config.json`; if `/healthz` fails, start the daemon (hidden, detached, not tied to the window), poll
+  every 250 ms for up to 20 s re-reading `config.json`, then sign in. Failures show an error page with Retry.
+- Only `http://127.0.0.1:{port}` loads inside the window. Other http/https links and `window.open` go to the default
+  browser; other schemes are blocked. Clipboard read and notifications are allowed for the app origin only.
+- Window bounds and maximized state are saved to `desktop.json` in the data dir. WebView2 data lives in
+  `<dataDir>\webview2`.
+- Set `ACC_DEVTOOLS=1` to enable DevTools (F12 or the context menu's Inspect).

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+release/
+coverage/
+test-results/
+*.log
+.vite/
+.acc-dev/
+desktop/**/bin/
+desktop/**/obj/
+review/**/*.webm
+# Local review screenshots (they show the user name, tailnet e-mail and IP)
+review/agents/
+review/mvp/
+review/ui-first-look/

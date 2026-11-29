@@ -1,0 +1,244 @@
+<#
+.SYNOPSIS
+  Installs or updates Agent Control Center for the current Windows user.
+
+.DESCRIPTION
+  Run it from the extracted release folder:
+      powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+  It copies the app and its private Node.js runtime to %LOCALAPPDATA%\Programs,
+  registers a sign-in task that starts the service as you (never as SYSTEM, so the
+  CLIs keep your login, PATH and settings), adds a Windows Firewall rule that allows
+  the service port only from Tailscale addresses (one UAC prompt), adds a Start menu
+  entry and the `acc` command, starts the service and prints this PC's pairing code.
+
+.PARAMETER InstallDir
+  Program folder (default %LOCALAPPDATA%\Programs\AgentControlCenter). Give uninstall.ps1 the same folder.
+.PARAMETER LocalOnly
+  Do not accept connections from other machines (this PC only manages itself and others).
+.PARAMETER Port
+  Service port (default 7420, or the one already configured).
+.PARAMETER NoFirewall
+  Skip the firewall rule (no UAC prompt). Other machines cannot reach this one then.
+.PARAMETER NoAutostart
+  Do not start the service at sign-in.
+.PARAMETER NoShortcuts
+  Do not create the Start menu entry.
+.PARAMETER NoPath
+  Do not add the program folder (the `acc` command) to your PATH.
+.PARAMETER Force
+  Do not ask before stopping a running service during an update.
+#>
+[CmdletBinding()]
+param(
+  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\AgentControlCenter'),
+  [int]$Port = 0,
+  [switch]$LocalOnly,
+  [switch]$NoFirewall,
+  [switch]$NoAutostart,
+  [switch]$NoShortcuts,
+  [switch]$NoPath,
+  [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$src = $PSScriptRoot
+$dataDir = if ($env:ACC_HOME) { $env:ACC_HOME } else { Join-Path $env:LOCALAPPDATA 'AgentControlCenter' }
+$taskName = 'Agent Control Center'
+$ruleName = 'Agent Control Center (Tailscale only)'
+$node = Join-Path $InstallDir 'runtime\node.exe'
+$main = Join-Path $InstallDir 'app\dist\daemon\main.js'
+$cfgPath = Join-Path $dataDir 'config.json'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
+function Info([string]$m) { Write-Host "    $m" }
+function Test-Daemon([int]$p) {
+  try { return (Invoke-RestMethod "http://127.0.0.1:$p/healthz" -TimeoutSec 2).app -eq 'agent-control-center' } catch { return $false }
+}
+function Read-Config {
+  # -Encoding UTF8: Windows PowerShell 5.1 would read the BOM-less file as ANSI and mangle non-ASCII text.
+  if (Test-Path $cfgPath) { try { return Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
+  return $null
+}
+
+# ------------------------------------------------------------------ checks
+if (-not [Environment]::Is64BitOperatingSystem) { throw '64-bit Windows is required.' }
+$build = [Environment]::OSVersion.Version.Build
+if ($build -lt 17763) { throw "Windows 10 version 1809 (build 17763) or later is required for ConPTY; this PC runs build $build." }
+foreach ($p in 'runtime\node.exe', 'app\dist\daemon\main.js', 'acc.cmd') {
+  if (-not (Test-Path (Join-Path $src $p))) { throw "Run install.ps1 from the extracted release folder ($p is missing)." }
+}
+# Both would fail halfway through, after the service was stopped, so refuse before changing anything.
+if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ieq [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')) {
+  throw "Run install.ps1 from the extracted release folder, not from the installed copy in $InstallDir. Nothing was changed."
+}
+$installRoot = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
+if (Get-Process -Name 'AgentControlCenter' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) }) {
+  throw 'Close the Agent Control Center window first (it runs from the folder being updated), then run install.ps1 again. Nothing was changed.'
+}
+
+# ------------------------------------------------------------------ stop a running copy (update)
+$cfg = Read-Config
+$currentPort = if ($cfg -and $cfg.port) { [int]$cfg.port } else { 7420 }
+if (Test-Daemon $currentPort) {
+  if (-not $Force) {
+    $answer = Read-Host 'Agent Control Center is running. Updating restarts it and ends the sessions running on this PC. Continue? [y/N]'
+    if ($answer -notmatch '^(y|yes|s|si)$') { throw 'Cancelled; nothing was changed.' }
+  }
+  Step 'Stopping the running service'
+  if ((Test-Path $node) -and (Test-Path $main)) { & $node $main stop 2>&1 | Out-Null }
+  # Stopping ends every session first, which takes up to ~20 s when a program is slow to close.
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Test-Daemon $currentPort) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+  if (Test-Daemon $currentPort) {
+    # Still answering: end the service started from this install folder (its sessions end with it,
+    # which the person has just agreed to).
+    $runtime = [IO.Path]::GetFullPath((Join-Path $InstallDir 'runtime')).TrimEnd('\') + '\'
+    $service = Get-Process -Name 'node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, [StringComparison]::OrdinalIgnoreCase) }
+    if ($service) {
+      Info 'The service did not stop in time; ending it.'
+      $service | Stop-Process -Force
+      $service | ForEach-Object { $_.WaitForExit(10000) | Out-Null }
+    }
+    for ($i = 0; $i -lt 20 -and (Test-Daemon $currentPort); $i++) { Start-Sleep -Milliseconds 250 }
+    if (Test-Daemon $currentPort) { throw "Another Agent Control Center, not started from $InstallDir, is using port $currentPort. Stop it and try again; the installed files were not changed." }
+  }
+}
+Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue
+
+# ------------------------------------------------------------------ files
+Step "Installing to $InstallDir"
+New-Item -ItemType Directory -Force $InstallDir | Out-Null
+foreach ($dir in 'app', 'runtime', 'docs') {
+  if (Test-Path (Join-Path $src $dir)) {
+    robocopy (Join-Path $src $dir) (Join-Path $InstallDir $dir) /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "Copying $dir failed (robocopy exit code $LASTEXITCODE)" }
+  }
+}
+foreach ($file in 'acc.cmd', 'install.ps1', 'uninstall.ps1', 'README.md', 'AgentControlCenter.exe') {
+  $from = Join-Path $src $file
+  if (Test-Path $from) { Copy-Item $from (Join-Path $InstallDir $file) -Force }
+}
+# Files from a downloaded zip carry the "downloaded from the internet" mark.
+Get-ChildItem $InstallDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+$global:LASTEXITCODE = 0
+
+# ------------------------------------------------------------------ configuration
+Step 'Configuring'
+New-Item -ItemType Directory -Force $dataDir | Out-Null
+# Let the service create config.json with fresh tokens, then apply the options.
+& $node $main url | Out-Null
+$cfg = Read-Config
+if (-not $cfg) { throw "Could not create $cfgPath" }
+if ($Port -gt 0) { $cfg.port = $Port }
+if ($LocalOnly) { $cfg.bindTailscale = $false }
+elseif ($PSBoundParameters.ContainsKey('LocalOnly')) { $cfg.bindTailscale = $true }
+[IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 8), $utf8)
+$port = [int]$cfg.port
+Info "Data and logs: $dataDir"
+Info "Port: $port; remote access over Tailscale: $(if ($cfg.bindTailscale) { 'on' } else { 'off' })"
+
+if (-not $NoPath) {
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not $userPath) { $userPath = '' }
+  if (($userPath -split ';') -notcontains $InstallDir) {
+    [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $InstallDir).TrimStart(';')), 'User')
+    Info "Added $InstallDir to your PATH (new terminals can run 'acc')"
+  }
+}
+
+# ------------------------------------------------------------------ autostart at sign-in
+if (-not $NoAutostart) {
+  Step 'Registering the sign-in task'
+  # conhost --headless gives the service a console without a window, so nothing flashes at
+  # sign-in, even when Windows Terminal is the default terminal.
+  $action = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\conhost.exe') -Argument "--headless `"$node`" `"$main`" serve" -WorkingDirectory $InstallDir
+  $user = "$env:USERDOMAIN\$env:USERNAME"
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+  # -Priority 4 = normal. The default (7) runs the service, and so every session and agent, below normal.
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -Priority 4 `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+    -Description 'Starts the Agent Control Center service for this user. Sessions run as this user, in this sign-in session.' -Force | Out-Null
+  Info "Task '$taskName' starts the service when $user signs in"
+}
+
+# ------------------------------------------------------------------ firewall (Tailscale only)
+if ($cfg.bindTailscale -and -not $NoFirewall) {
+  Step 'Allowing the service port from Tailscale addresses only'
+  $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+  $ok = $false
+  if ($existing) {
+    $portFilter = $existing | Get-NetFirewallPortFilter
+    $appFilter = $existing | Get-NetFirewallApplicationFilter
+    $ok = ($portFilter.LocalPort -eq "$port") -and ($appFilter.Program -eq $node)
+  }
+  if ($ok) {
+    Info 'Firewall rule already in place'
+  } else {
+    # Block rules for this node.exe (created when someone clicks Cancel on a Windows
+    # firewall alert) would override the allow rule, so they are removed too.
+    $nodeQuoted = $node -replace "'", "''" # a profile such as C:\Users\O'Brien
+    $cmd = "Get-NetFirewallApplicationFilter -Program '$nodeQuoted' -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { `$_.Action -eq 'Block' } | Remove-NetFirewallRule; " +
+      "Remove-NetFirewallRule -DisplayName '$ruleName' -ErrorAction SilentlyContinue; " +
+      "New-NetFirewallRule -DisplayName '$ruleName' -Description 'Agent Control Center: inbound TCP $port from Tailscale (100.64.0.0/10) only.' " +
+      "-Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress 100.64.0.0/10 -Program '$nodeQuoted' -Profile Any | Out-Null"
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    try {
+      if ($isAdmin) { Invoke-Expression $cmd }
+      else {
+        Info 'Windows will ask for administrator approval once (firewall rule).'
+        Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $cmd
+      }
+    } catch {
+      Write-Warning "Firewall rule not created ($($_.Exception.Message))."
+    }
+    if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) { Info "Rule '$ruleName' created" }
+    else { Write-Warning "Other machines cannot reach this PC until the rule exists. Re-run install.ps1 and approve the prompt." }
+  }
+}
+
+# ------------------------------------------------------------------ Start menu
+if (-not $NoShortcuts) {
+  $lnkPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Control Center.lnk'
+  $shell = New-Object -ComObject WScript.Shell
+  $lnk = $shell.CreateShortcut($lnkPath)
+  $desktopApp = Join-Path $InstallDir 'AgentControlCenter.exe'
+  $hasDesktopRuntime = (& { try { (dotnet --list-runtimes 2>$null) -match 'Microsoft\.WindowsDesktop\.App 10\.' } catch { $false } })
+  if ((Test-Path $desktopApp) -and $hasDesktopRuntime) {
+    $lnk.TargetPath = $desktopApp
+    $lnk.IconLocation = "$desktopApp,0"
+  } else {
+    if (Test-Path $desktopApp) { Write-Warning 'The desktop app needs the .NET 10 Desktop Runtime (winget install Microsoft.DotNet.DesktopRuntime.10); the Start menu entry opens the browser UI instead.' }
+    $lnk.TargetPath = $node
+    $lnk.Arguments = "`"$main`" open"
+    $lnk.WindowStyle = 7
+    $lnk.IconLocation = "$node,0"
+  }
+  $lnk.WorkingDirectory = $InstallDir
+  $lnk.Description = 'Agent Control Center'
+  $lnk.Save()
+  Info "Start menu: Agent Control Center"
+}
+
+# ------------------------------------------------------------------ start
+Step 'Starting the service'
+if (-not $NoAutostart) { Start-ScheduledTask -TaskName $taskName }
+else { Start-Process (Join-Path $env:SystemRoot 'System32\conhost.exe') -ArgumentList "--headless `"$node`" `"$main`" serve" -WorkingDirectory $InstallDir }
+$up = $false
+for ($i = 0; $i -lt 80 -and -not $up; $i++) { Start-Sleep -Milliseconds 250; $up = Test-Daemon $port }
+if (-not $up) { throw "The service did not start. See $(Join-Path $dataDir 'logs\daemon.log')" }
+Info "Running on http://127.0.0.1:$port"
+
+Write-Host ''
+Write-Host 'Agent Control Center is installed.' -ForegroundColor Green
+Write-Host '  Open it from the Start menu (Agent Control Center) or run:  acc open'
+if ($cfg.bindTailscale) {
+  Start-Sleep -Seconds 1
+  Write-Host ''
+  Write-Host 'To manage this PC from another computer, add it there with this pairing code:' -ForegroundColor Yellow
+  & $node $main pair
+}

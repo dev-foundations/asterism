@@ -1,0 +1,10 @@
+{
+  "name": "Agent Control Center",
+  "short_name": "Agents",
+  "description": "Manage interactive Claude Code and Codex CLI sessions across your machines.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0f19",
+  "theme_color": "#0b0f19",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

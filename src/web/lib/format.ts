@@ -1,0 +1,76 @@
+import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
+
+export function folderName(p: string): string {
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+/** "C:\Users\me\…\work\WinStudio": keep the drive and the last folders, which say the most. */
+export function shortPath(p: string, max = 64): string {
+  if (p.length <= max) return p;
+  const sep = p.includes('\\') ? '\\' : '/';
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  const head = parts[0] ?? '';
+  let tail = parts[parts.length - 1] ?? '';
+  for (let i = parts.length - 2; i > 0; i--) {
+    const next = parts[i] + sep + tail;
+    if (head.length + next.length + 4 > max) break;
+    tail = next;
+  }
+  return `${head}${sep}…${sep}${tail}`;
+}
+
+export function timeAgo(ts?: number): string {
+  if (!ts) return '—';
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 10) return 'just now';
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} d ago`;
+}
+
+export type SessionTone = 'attention' | 'busy' | 'idle' | 'exited' | 'starting' | 'offline';
+
+/** One status for lists: attention beats activity; an offline machine hides the rest. */
+export function sessionTone(s: SessionInfo, machine?: MachineView): SessionTone {
+  if (machine && machine.status !== 'online') return 'offline';
+  if (s.status === 'exited') return 'exited';
+  if (s.status === 'starting') return 'starting';
+  if (s.attention) return 'attention';
+  return s.activity === 'busy' ? 'busy' : 'idle';
+}
+
+export const TONE_LABEL: Record<SessionTone, string> = {
+  attention: 'Needs you',
+  busy: 'Working',
+  idle: 'Idle',
+  exited: 'Stopped',
+  starting: 'Starting',
+  offline: 'Unreachable',
+};
+
+export const TONE_PILL: Record<SessionTone, string> = {
+  attention: 'warning',
+  busy: 'success',
+  idle: 'accent',
+  exited: '',
+  starting: 'warning',
+  offline: 'danger',
+};
+
+export const MACHINE_LABEL: Record<MachineView['status'], string> = {
+  online: 'Online',
+  connecting: 'Connecting',
+  offline: 'Offline',
+  unauthorized: 'Access denied',
+  incompatible: 'Update needed',
+  error: 'Error',
+};
+
+export function exitLabel(s: SessionInfo): string {
+  if (s.exitReason) return s.exitReason;
+  return s.exitCode === undefined ? 'Stopped' : `Exited with code ${s.exitCode}`;
+}

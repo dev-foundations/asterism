@@ -1,0 +1,230 @@
+import type { IncomingMessage } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import {
+  encodePairingCode,
+  type AddMachineRequest,
+  type CreateSessionRequest,
+  type HubEvent,
+  type LocalMachineDetails,
+  type MachineView,
+  type TailnetPeer,
+  type UpdateMachineRequest,
+  type UpdateSessionRequest,
+} from '../shared/protocol.ts';
+import { readJson, writeJsonAtomic, type DaemonConfig } from './config.ts';
+import { Router, readJsonBody } from './http.ts';
+import type { Hub } from './hub.ts';
+import type { Logger } from './logger.ts';
+import { localTailscaleAddresses, tailscaleStatus } from './tailscale.ts';
+
+export interface HubApiDeps {
+  dir: string;
+  config: DaemonConfig;
+  hub: Hub;
+  log: Logger;
+  port: () => number;
+  tailscaleListening: () => boolean;
+  rotateHostToken: () => string;
+  shutdown: () => void;
+}
+
+const PROXY_HIGH_WATER = 4 * 1024 * 1024;
+const WORKSPACE_MAX_BYTES = 256 * 1024;
+
+export function createHubApi(deps: HubApiDeps) {
+  const { hub, log } = deps;
+  const workspaceFile = path.join(deps.dir, 'workspace.json');
+
+  function localDetails(): LocalMachineDetails {
+    const ts = localTailscaleAddresses();
+    let pairingCode: string | null = null;
+    let pairingError: string | undefined;
+    if (!deps.config.bindTailscale) pairingError = 'Remote access is turned off in config.json (bindTailscale: false)';
+    else if (!ts.ipv4) pairingError = 'Tailscale is not connected on this computer';
+    else if (!deps.tailscaleListening()) pairingError = 'Waiting to listen on the Tailscale address';
+    else {
+      pairingCode = encodePairingCode({
+        name: os.hostname(),
+        host: ts.ipv4,
+        dns: undefined,
+        port: deps.config.port,
+        token: deps.config.hostToken,
+      });
+    }
+    return {
+      machineId: deps.config.machineId,
+      hostname: os.hostname(),
+      port: deps.config.port,
+      pairingCode,
+      pairingError,
+      tailscale: null,
+      tailscaleListening: deps.tailscaleListening(),
+      identityCheck: deps.config.tailscale.identityCheck,
+      dataDir: deps.dir,
+    };
+  }
+
+  const router = new Router()
+    .add('GET', '/api/state', () => hub.state())
+    // ---------------------------------------------------------------- machines
+    .add('POST', '/api/machines', async ({ req }) => hub.add(await readJsonBody<AddMachineRequest>(req)))
+    .add('PATCH', '/api/machines/:mid', async ({ req, params }) => hub.update(params.mid!, await readJsonBody<UpdateMachineRequest>(req)))
+    .add('DELETE', '/api/machines/:mid', ({ params }) => {
+      hub.remove(params.mid!);
+    })
+    .add('POST', '/api/machines/:mid/reconnect', ({ params }) => hub.reconnect(params.mid!))
+    .add('GET', '/api/machines/:mid/info', ({ params }) => hub.link(params.mid!).request('GET', '/info'))
+    .add('GET', '/api/machines/:mid/fs', ({ params, url }) => {
+      const p = url.searchParams.get('path');
+      return hub.link(params.mid!).request('GET', `/fs${p ? `?path=${encodeURIComponent(p)}` : ''}`);
+    })
+    // ---------------------------------------------------------------- sessions
+    .add('POST', '/api/machines/:mid/sessions', async ({ req, params }) =>
+      hub.link(params.mid!).request('POST', '/sessions', await readJsonBody<CreateSessionRequest>(req)),
+    )
+    .add('PATCH', '/api/machines/:mid/sessions/:sid', async ({ req, params }) =>
+      hub.link(params.mid!).request('PATCH', `/sessions/${encodeURIComponent(params.sid!)}`, await readJsonBody<UpdateSessionRequest>(req)),
+    )
+    .add('POST', '/api/machines/:mid/sessions/:sid/restart', ({ params }) =>
+      hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/restart`),
+    )
+    .add('POST', '/api/machines/:mid/sessions/:sid/terminate', ({ params }) =>
+      hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/terminate`),
+    )
+    .add('DELETE', '/api/machines/:mid/sessions/:sid', async ({ params }) => {
+      await hub.link(params.mid!).request('DELETE', `/sessions/${encodeURIComponent(params.sid!)}`);
+    })
+    .add('GET', '/api/machines/:mid/sessions/:sid/transcript', async ({ params, res }) => {
+      const text = await hub.link(params.mid!).requestText(`/sessions/${encodeURIComponent(params.sid!)}/transcript`);
+      res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(text);
+    })
+    // ---------------------------------------------------------------- this computer
+    .add('GET', '/api/local', async () => {
+      const details = localDetails();
+      details.tailscale = (await tailscaleStatus().catch(() => null))?.self ?? null;
+      return details;
+    })
+    .add('POST', '/api/local/rotate-token', () => {
+      deps.rotateHostToken();
+      return localDetails();
+    })
+    .add('GET', '/api/tailscale/peers', async (): Promise<TailnetPeer[]> => (await tailscaleStatus(5_000).catch(() => null))?.peers ?? [])
+    // ---------------------------------------------------------------- UI layout
+    .add('GET', '/api/workspace', () => readJson<unknown>(workspaceFile) ?? {})
+    .add('PUT', '/api/workspace', async ({ req }) => {
+      const body = await readJsonBody<unknown>(req, WORKSPACE_MAX_BYTES);
+      writeJsonAtomic(workspaceFile, body);
+    })
+    .add('POST', '/api/admin/shutdown', () => {
+      setTimeout(() => deps.shutdown(), 50);
+      return { ok: true };
+    });
+
+  // ------------------------------------------------------------------ websockets
+
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
+
+  function handleEvents(ws: WebSocket): void {
+    const send = (e: HubEvent) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(e));
+    };
+    send({ type: 'state', state: hub.state() });
+    const onMachine = (machine: MachineView) => send({ type: 'machine', machine });
+    const onRemoved = (id: string) => send({ type: 'machine-removed', id });
+    hub.on('machine', onMachine);
+    hub.on('removed', onRemoved);
+    const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.ping(), 20_000);
+    ws.on('close', () => {
+      clearInterval(ping);
+      hub.off('machine', onMachine);
+      hub.off('removed', onRemoved);
+    });
+    ws.on('error', () => undefined);
+  }
+
+  /**
+   * Pipe a browser terminal socket to the host's attach socket. Frames are forwarded
+   * untouched; backpressure from a slow browser propagates to the host, which then
+   * resyncs that viewer instead of slowing the program down.
+   */
+  function proxyAttach(down: WebSocket, machineId: string, sessionId: string, search: string): void {
+    let up: WebSocket;
+    try {
+      up = hub.link(machineId).openAttach(sessionId, search);
+    } catch (err) {
+      down.close(4404, (err as Error).message.slice(0, 120));
+      return;
+    }
+    const pending: { data: RawData; isBinary: boolean }[] = [];
+    let resumeTimer: NodeJS.Timeout | undefined;
+
+    const closeBoth = (code: number, reason: string) => {
+      if (resumeTimer) clearInterval(resumeTimer);
+      const safeCode = code >= 4000 && code < 5000 ? code : code === 1000 ? 1000 : 4500;
+      if (down.readyState === WebSocket.OPEN || down.readyState === WebSocket.CONNECTING) down.close(safeCode, reason.slice(0, 120));
+      if (up.readyState === WebSocket.OPEN) up.close(1000, 'viewer left');
+      else if (up.readyState === WebSocket.CONNECTING) up.terminate();
+    };
+
+    up.on('open', () => {
+      for (const m of pending.splice(0)) up.send(m.data, { binary: m.isBinary });
+    });
+    up.on('message', (data, isBinary) => {
+      if (down.readyState !== WebSocket.OPEN) return;
+      down.send(data, { binary: isBinary });
+      const raw = (up as unknown as { _socket?: { pause(): void; resume(): void } })._socket;
+      if (raw && down.bufferedAmount > PROXY_HIGH_WATER && !resumeTimer) {
+        raw.pause();
+        resumeTimer = setInterval(() => {
+          if (down.readyState !== WebSocket.OPEN || down.bufferedAmount < PROXY_HIGH_WATER / 4) {
+            clearInterval(resumeTimer);
+            resumeTimer = undefined;
+            raw.resume();
+          }
+        }, 50);
+      }
+    });
+    up.on('unexpected-response', (_req, res) => {
+      closeBoth(res.statusCode === 404 ? 4404 : 4502, res.statusCode === 404 ? 'Session not found' : `Host answered HTTP ${res.statusCode}`);
+    });
+    up.on('close', (code, reason) => closeBoth(code === 1006 ? 4502 : code, reason.toString() || 'Host connection closed'));
+    up.on('error', (err) => {
+      log.debug('attach upstream error', { machineId, error: err.message });
+      closeBoth(4502, 'Machine unreachable');
+    });
+
+    down.on('message', (data, isBinary) => {
+      if (up.readyState === WebSocket.OPEN) up.send(data, { binary: isBinary });
+      else if (up.readyState === WebSocket.CONNECTING && pending.length < 256) pending.push({ data, isBinary });
+    });
+    down.on('close', () => closeBoth(1000, 'viewer left'));
+    down.on('error', () => undefined);
+  }
+
+  function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, url: URL): boolean {
+    if (url.pathname === '/api/events') {
+      wss.handleUpgrade(req, socket, head, (ws) => handleEvents(ws));
+      return true;
+    }
+    const m = /^\/api\/machines\/([^/]+)\/sessions\/([^/]+)\/attach$/.exec(url.pathname);
+    if (!m) return false;
+    const machineId = decodeURIComponent(m[1]!);
+    const sessionId = decodeURIComponent(m[2]!);
+    const cols = url.searchParams.get('cols');
+    const rows = url.searchParams.get('rows');
+    const search = cols && rows ? `?cols=${encodeURIComponent(cols)}&rows=${encodeURIComponent(rows)}` : '';
+    wss.handleUpgrade(req, socket, head, (ws) => proxyAttach(ws, machineId, sessionId, search));
+    return true;
+  }
+
+  function close(): void {
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+  }
+
+  return { router, handleUpgrade, close, localDetails };
+}

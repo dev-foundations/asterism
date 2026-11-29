@@ -1,0 +1,148 @@
+// Session persistence: programs keep running with no viewer attached, and a viewer that
+// comes back (directly or through the hub) finds the same process and the same screen.
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+
+let ctx: TestDaemon;
+
+beforeAll(async () => {
+  ctx = await startTestDaemon();
+});
+
+afterAll(async () => {
+  await ctx?.cleanup();
+});
+
+function lastTick(text: string): number {
+  const ticks = [...text.matchAll(/TICK (\d+)/g)].map((m) => Number(m[1]));
+  return ticks.length ? Math.max(...ticks) : 0;
+}
+
+describe('persistence after disconnection', () => {
+  test('the program keeps running while nobody is connected, and reattaching finds the same process', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const first = await TermClient.direct(ctx.daemon, s.id);
+    await first.waitFor('FIXTURE READY');
+    first.type('count\r');
+    await first.waitFor('TICK 3');
+    const seenBefore = lastTick(await first.text());
+
+    first.kill(); // abrupt: no close handshake, like a crashed browser or a dropped network
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 0, 10_000, 'viewer detached');
+    await sleep(1_500);
+    const info = await getSession(ctx.daemon, s.id);
+    expect(info.status).toBe('running');
+    expect(info.pid).toBe(s.pid);
+    expect(isAlive(s.pid!)).toBe(true);
+
+    const second = await TermClient.direct(ctx.daemon, s.id);
+    // The restored screen already contains ticks produced while nobody was watching.
+    const restored = lastTick(await second.text());
+    expect(restored).toBeGreaterThan(seenBefore + 5);
+    await second.waitFor(`TICK ${restored + 3}`);
+    second.type('stop\r');
+    await second.waitFor('STOPPED');
+    second.close();
+  });
+
+  test('shell state survives a disconnect: same PowerShell process, same variables', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
+    const first = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
+    await first.waitFor(/PS [A-Z]:\\.*>/, 30_000);
+    first.type('$acc = "persist-" + (6*7) + "-" + $PID\r');
+    await sleep(500);
+    first.kill();
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 0, 10_000, 'viewer detached');
+
+    const second = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
+    // The command typed before the disconnect is still on screen.
+    await second.waitFor('$acc = "persist-"');
+    second.type('$acc\r');
+    await second.waitFor(`persist-42-${s.pid}`);
+    second.close();
+    await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+  });
+
+  test('a reattaching viewer gets exactly the screen and scrollback the first one had', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, cols: 100, rows: 30 });
+    const first = await TermClient.direct(ctx.daemon, s.id, { cols: 100, rows: 30 });
+    await first.waitFor('FIXTURE READY');
+    first.type('color\r');
+    first.type('count 10\r');
+    await first.waitFor('TICK 60');
+    first.type('stop\r');
+    await first.waitFor('STOPPED');
+    await sleep(300);
+    const before = await first.lines();
+    first.close();
+
+    const second = await TermClient.direct(ctx.daemon, s.id, { cols: 100, rows: 30 });
+    await second.waitFor('STOPPED');
+    const after = await second.lines();
+    const trim = (l: string[]) => l.join('\n').replace(/\n+$/, '');
+    expect(trim(after)).toBe(trim(before));
+    const orange = await second.cellOf('ORANGE');
+    expect(orange?.getFgColor()).toBe(0xff6400);
+    second.close();
+  });
+
+  test('through the hub: a dropped UI connection does not end the session', async () => {
+    const machineId = ctx.daemon.config.machineId;
+    const created = await http<{ id: string; pid: number }>(ctx.daemon, 'POST', `/api/machines/${machineId}/sessions`, {
+      body: { agentId: 'fixture', cwd: ctx.workDir, name: 'via-hub' },
+    });
+    expect(created.status).toBe(200);
+    const id = created.body.id;
+    const first = await TermClient.viaHub(ctx.daemon, machineId, id);
+    await first.waitFor('FIXTURE READY');
+    first.type('count\r');
+    await first.waitFor('TICK 2');
+    first.kill();
+    await eventually(async () => (await getSession(ctx.daemon, id)).clients === 0, 10_000, 'proxied viewer detached on the host');
+    await sleep(800);
+    expect((await getSession(ctx.daemon, id)).status).toBe('running');
+
+    const second = await TermClient.viaHub(ctx.daemon, machineId, id);
+    const n = lastTick(await second.text());
+    await second.waitFor(`TICK ${n + 2}`);
+    expect(isAlive(created.body.pid)).toBe(true);
+    second.close();
+  });
+
+  test('ephemeral sessions end on their own once the last viewer leaves', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, persistent: false });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    c.close();
+    // Grace period is 15 s so a page reload does not lose the session.
+    await sleep(3_000);
+    expect((await getSession(ctx.daemon, s.id)).status).toBe('running');
+    await eventually(async () => (await http(ctx.daemon, 'GET', `/host/v1/sessions/${s.id}`)).status === 404, 25_000, 'ephemeral session removed');
+    expect(isAlive(s.pid!)).toBe(false);
+  });
+});
+
+describe('daemon restart', () => {
+  test('session records survive a daemon restart and can be relaunched', async () => {
+    const own = await startTestDaemon();
+    const s = await createSession(own.daemon, { agentId: 'fixture', cwd: own.workDir, name: 'survivor' });
+    const port = own.daemon.port;
+    await own.close();
+    expect(isAlive(s.pid!)).toBe(false);
+
+    const again = await startTestDaemon({ home: own.home, port });
+    try {
+      const info = await getSession(again.daemon, s.id);
+      expect(info.name).toBe('survivor');
+      expect(info.status).toBe('exited');
+      expect(info.exitReason).toMatch(/service stopped/);
+      const restarted = await http<{ status: string }>(again.daemon, 'POST', `/host/v1/sessions/${s.id}/restart`);
+      expect(restarted.body.status).toBe('running');
+      const c = await TermClient.direct(again.daemon, s.id);
+      await c.waitFor('FIXTURE READY');
+      c.close();
+    } finally {
+      await again.cleanup();
+    }
+  });
+});

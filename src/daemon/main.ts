@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+// Agent Control Center command line.
+//   acc serve         run the daemon in the foreground (what the logon task runs)
+//   acc start         start the daemon in the background if it is not running
+//   acc stop          stop the daemon (ends every session on this machine)
+//   acc status        show daemon, Tailscale and session status
+//   acc open          open the UI in the default browser (signs you in)
+//   acc pair          print this machine's pairing code for another hub
+//   acc rotate-token  invalidate the pairing code (remote hubs must pair again)
+//   acc url           print the sign-in URL
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { HubState, LocalMachineDetails } from '../shared/protocol.ts';
+import { defaultDataDir, loadConfig } from './config.ts';
+import { APP_VERSION, AlreadyRunningError, startDaemon } from './daemon.ts';
+
+const entry = fileURLToPath(import.meta.url);
+const [command = 'help', ...rest] = process.argv.slice(2);
+const flags = new Set(rest.filter((a) => a.startsWith('--')));
+
+function out(line = ''): void {
+  process.stdout.write(line + '\n');
+}
+
+function fail(message: string): never {
+  process.stderr.write(`acc: ${message}\n`);
+  process.exit(1);
+}
+
+function local() {
+  const dir = defaultDataDir();
+  const config = loadConfig(dir);
+  const base = `http://127.0.0.1:${config.port}`;
+  return { dir, config, base };
+}
+
+async function healthy(base: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1_500) });
+    return ((await res.json()) as { app?: string }).app === 'agent-control-center';
+  } catch {
+    return false;
+  }
+}
+
+async function api<T>(method: string, pathname: string): Promise<T> {
+  const { config, base } = local();
+  const res = await fetch(`${base}${pathname}`, {
+    method,
+    headers: { authorization: `Bearer ${config.uiToken}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`${pathname}: HTTP ${res.status} ${await res.text()}`);
+  return (await res.json()) as T;
+}
+
+function openInBrowser(url: string): void {
+  if (process.platform === 'win32') {
+    spawn(`${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\rundll32.exe`, ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } else {
+    spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+  }
+}
+
+async function ensureRunning(): Promise<void> {
+  const { base, dir } = local();
+  if (await healthy(base)) return;
+  const child = spawn(process.execPath, [...process.execArgv, entry, 'serve'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+    cwd: dir,
+  });
+  child.unref();
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (await healthy(base)) return;
+  }
+  fail(`the daemon did not start; see ${path.join(dir, 'logs', 'daemon.log')}`);
+}
+
+async function main(): Promise<void> {
+  switch (command) {
+    case 'serve': {
+      let daemon;
+      try {
+        daemon = await startDaemon({
+          dev: flags.has('--dev'),
+          console: true,
+          descriptor: { entry, args: ['serve'] },
+        });
+      } catch (err) {
+        if (err instanceof AlreadyRunningError) {
+          out(err.message);
+          process.exit(0);
+        }
+        throw err;
+      }
+      out(`Agent Control Center ${APP_VERSION} listening on http://127.0.0.1:${daemon.port}`);
+      out(`Open the UI: acc open   (data: ${daemon.dir})`);
+      const stop = () => void daemon.close().finally(() => process.exit(0));
+      process.on('SIGINT', stop);
+      process.on('SIGTERM', stop);
+      process.on('SIGBREAK', stop);
+      process.on('uncaughtException', (err) => daemon.log.error('uncaught exception', { error: err.stack ?? String(err) }));
+      process.on('unhandledRejection', (err) => daemon.log.error('unhandled rejection', { error: err instanceof Error ? (err.stack ?? err.message) : String(err) }));
+      return;
+    }
+    case 'start':
+      await ensureRunning();
+      out(`Agent Control Center is running on ${local().base}`);
+      return;
+    case 'stop': {
+      const { base } = local();
+      if (!(await healthy(base))) return out('Agent Control Center is not running');
+      await api('POST', '/api/admin/shutdown');
+      for (let i = 0; i < 40 && (await healthy(base)); i++) await new Promise((r) => setTimeout(r, 250));
+      out('Agent Control Center stopped');
+      return;
+    }
+    case 'status': {
+      const { base, dir } = local();
+      if (!(await healthy(base))) {
+        out(`Agent Control Center is not running (data: ${dir})`);
+        process.exitCode = 3;
+        return;
+      }
+      const [state, details] = await Promise.all([api<HubState>('GET', '/api/state'), api<LocalMachineDetails>('GET', '/api/local')]);
+      out(`Agent Control Center ${APP_VERSION} on ${base}`);
+      out(`Tailscale: ${details.tailscale?.online ? `connected as ${details.tailscale.ipv4 ?? '?'}` : 'not connected'}; remote listener ${details.tailscaleListening ? 'on' : 'off'}`);
+      for (const m of state.machines) {
+        const running = m.sessions.filter((s) => s.status !== 'exited').length;
+        out(`  ${m.isLocal ? '*' : ' '} ${m.name.padEnd(24)} ${m.status.padEnd(12)} ${running}/${m.sessions.length} sessions running${m.error ? `  (${m.error})` : ''}`);
+      }
+      return;
+    }
+    case 'open': {
+      await ensureRunning();
+      const { config, base } = local();
+      openInBrowser(`${base}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=%2F`);
+      return;
+    }
+    case 'url': {
+      const { config, base } = local();
+      out(`${base}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=%2F`);
+      return;
+    }
+    case 'pair': {
+      await ensureRunning();
+      const details = await api<LocalMachineDetails>('GET', '/api/local');
+      if (!details.pairingCode) fail(details.pairingError ?? 'pairing is not available');
+      out(`Machine:      ${details.hostname}`);
+      out(`Tailscale IP: ${details.tailscale?.ipv4 ?? '?'}${details.tailscale?.dnsName ? `  (${details.tailscale.dnsName})` : ''}`);
+      out(`Port:         ${details.port}`);
+      out('');
+      out('Pairing code (paste it into "Add machine" on the computer you work from):');
+      out('');
+      out(details.pairingCode);
+      out('');
+      out('Treat it like a password: it grants terminal access to this machine.');
+      return;
+    }
+    case 'rotate-token': {
+      if (!(await healthy(local().base))) fail('start the daemon first (acc start)');
+      await api('POST', '/api/local/rotate-token');
+      out('Host token rotated. Previously paired hubs are disconnected; pair them again with `acc pair`.');
+      return;
+    }
+    case 'version':
+    case '--version':
+      out(APP_VERSION);
+      return;
+    case 'help':
+    case '--help':
+    case '-h':
+      out(fs.readFileSync(entry, 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      return;
+    default:
+      fail(`unknown command "${command}" (try: acc help)`);
+  }
+}
+
+main().catch((err: unknown) => fail(err instanceof Error ? err.message : String(err)));

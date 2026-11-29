@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src/daemon/**/*.ts", "src/shared/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+}

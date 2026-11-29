@@ -1,0 +1,187 @@
+// Interactive sessions: real programs in a real Windows pseudoconsole, driven through
+// the same WebSocket protocol the UI uses.
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { TermClient, createSession, eventually, getSession, http, isAlive, startTestDaemon, type TestDaemon } from '../helpers.ts';
+
+let ctx: TestDaemon;
+
+beforeAll(async () => {
+  ctx = await startTestDaemon();
+});
+
+afterAll(async () => {
+  await ctx?.cleanup();
+});
+
+describe('interactive sessions', () => {
+  test('stop and remove at the same time both finish, and the program is gone', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    const [stop, remove] = await Promise.all([
+      http(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/terminate`),
+      http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`),
+    ]);
+    expect([stop.status, remove.status]).toEqual([200, 204]);
+    expect((await http(ctx.daemon, 'GET', `/host/v1/sessions/${s.id}`)).status).toBe(404);
+    await eventually(async () => !isAlive(s.pid!), 10_000, 'program gone');
+  });
+
+  test('frames that are not protocol messages are ignored and the session keeps working', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    for (const frame of ['null', '42', '"input"', '[]', '{}']) c.ws.send(frame);
+    c.type('echo still-alive\r');
+    await c.waitFor('ECHO still-alive');
+    c.close();
+    await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+  });
+
+  test('keystrokes reach the program and its colored output comes back intact', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, cols: 100, rows: 30 });
+    expect(s.status).toBe('running');
+    const c = await TermClient.direct(ctx.daemon, s.id, { cols: 100, rows: 30 });
+    await c.waitFor('FIXTURE READY 100x30');
+
+    c.type('echo hello world\r');
+    await c.waitFor('ECHO hello world');
+
+    // Special keys arrive exactly as a terminal sends them.
+    c.type('\x1b[A');
+    await c.waitFor('IN "\\u001b[A"');
+    c.type('\x1b[Z'); // Shift+Tab
+    await c.waitFor('IN "\\u001b[Z"');
+    c.type('\x03'); // Ctrl+C is a keystroke for a raw-mode TUI, not a kill
+    await c.waitFor('IN "\\u0003"');
+    expect((await getSession(ctx.daemon, s.id)).status).toBe('running');
+
+    c.type('color\r');
+    await c.waitFor('ORANGE');
+    const orange = await c.cellOf('ORANGE');
+    expect(orange?.isFgRGB()).toBe(true);
+    expect(orange?.getFgColor()).toBe(0xff6400);
+    const blue = await c.cellOf('BLUEBG');
+    expect(blue?.isBgPalette()).toBe(true);
+    expect(blue?.getBgColor()).toBe(4);
+    c.close();
+  });
+
+  test('resizing the view resizes the pseudoconsole and the program sees it', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, cols: 90, rows: 25 });
+    const c = await TermClient.direct(ctx.daemon, s.id, { cols: 90, rows: 25 });
+    await c.waitFor('FIXTURE READY 90x25');
+    c.send({ type: 'resize', cols: 132, rows: 40 });
+    await c.waitFor('SIZE 132x40');
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).cols === 132, 5_000, 'session cols 132');
+    expect(c.term.cols).toBe(132);
+    expect(c.term.rows).toBe(40);
+    c.close();
+  });
+
+  test('full-screen programs (alternate screen) render and are restored for a new viewer', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, cols: 80, rows: 24 });
+    const a = await TermClient.direct(ctx.daemon, s.id, { cols: 80, rows: 24 });
+    await a.waitFor('FIXTURE READY');
+    a.type('alt\r');
+    await a.waitFor('ALT SCREEN');
+    expect(a.term.buffer.active.type).toBe('alternate');
+
+    const b = await TermClient.direct(ctx.daemon, s.id);
+    await b.waitFor('CENTER');
+    expect(b.term.buffer.active.type).toBe('alternate');
+    expect((await b.screen())[4]).toBe('         CENTER');
+    // Export includes what a full-screen program shows, not only the normal buffer.
+    const exported = await http<string>(ctx.daemon, 'GET', `/host/v1/sessions/${s.id}/transcript`);
+    expect(exported.body).toContain('FIXTURE READY');
+    expect(exported.body).toContain('CENTER');
+
+    b.type('noalt\r');
+    await a.waitFor('BACK ON MAIN');
+    await b.waitFor('BACK ON MAIN');
+    expect(b.term.buffer.active.type).toBe('normal');
+    a.close();
+    b.close();
+  });
+
+  test('bell, desktop notifications and titles become session status', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+
+    c.type('bell\r');
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).attention, 10_000, 'attention after bell');
+    c.type('echo seen\r'); // any keystroke means the person has looked at it
+    await eventually(async () => !(await getSession(ctx.daemon, s.id)).attention, 10_000, 'attention cleared');
+
+    c.type('notify Waiting for approval\r');
+    const notified = await eventually(async () => {
+      const info = await getSession(ctx.daemon, s.id);
+      return info.attention && info.notice ? info : undefined;
+    });
+    expect(notified.notice).toBe('Waiting for approval');
+
+    c.type('title Fixing the login bug\r');
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).title === 'Fixing the login bug', 10_000, 'title');
+    c.close();
+  });
+
+  test('program exit is reported with its exit code, and the session can be relaunched', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    c.type('exit 3\r');
+    await eventually(() => c.exit, 10_000, 'exit message');
+    expect(c.exit?.exitCode).toBe(3);
+    const exited = await getSession(ctx.daemon, s.id);
+    expect(exited.status).toBe('exited');
+    expect(exited.exitCode).toBe(3);
+
+    const restarted = await http<{ status: string; pid: number }>(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/restart`);
+    expect(restarted.status).toBe(200);
+    expect(restarted.body.status).toBe('running');
+    expect(restarted.body.pid).not.toBe(s.pid);
+    await c.waitFor('restarted');
+    await c.waitFor(`pid=${restarted.body.pid}`);
+    c.close();
+  });
+
+  test('Windows PowerShell runs interactively: prompt, command, result', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
+    const c = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
+    await c.waitFor(/PS [A-Z]:\\.*>/, 30_000);
+    c.type('6*7\r');
+    await c.waitFor(/^42\s*$/m);
+    c.type('Write-Host -ForegroundColor Green "GREEN-TEXT"\r');
+    await c.waitFor('GREEN-TEXT');
+    const green = await c.cellOf('GREEN-TEXT');
+    expect(green?.isFgDefault()).toBe(false);
+    c.close();
+    await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+  });
+
+  test('terminate closes the console and the program is gone', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    c.type('count\r');
+    await c.waitFor('TICK 2');
+    expect(isAlive(s.pid!)).toBe(true);
+    const res = await http<{ status: string }>(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/terminate`);
+    expect(res.body.status).toBe('exited');
+    await eventually(() => !isAlive(s.pid!), 10_000, 'process to be gone');
+    expect((await getSession(ctx.daemon, s.id)).exitReason).toBe('Terminated');
+    c.close();
+  });
+
+  test('unknown agents and missing folders are refused with a clear message', async () => {
+    const bad = await http<{ error: string }>(ctx.daemon, 'POST', '/host/v1/sessions', { body: { agentId: 'nope', cwd: ctx.workDir } });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toMatch(/Unknown agent/);
+    const missing = await http<{ error: string }>(ctx.daemon, 'POST', '/host/v1/sessions', {
+      body: { agentId: 'fixture', cwd: 'Z:\\definitely\\not\\here' },
+    });
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/does not exist/);
+  });
+});

@@ -1,0 +1,129 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DEFAULT_PORT } from '../shared/protocol.ts';
+
+export type IdentityCheck = 'same-user' | 'allowlist' | 'off';
+
+export interface CustomAgentConfig {
+  id: string;
+  name?: string;
+  vendor?: string;
+  kind?: 'agent' | 'shell';
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
+export interface DaemonConfig {
+  version: 1;
+  machineId: string;
+  port: number;
+  /** Listen on this machine's Tailscale address so other hubs can reach it. */
+  bindTailscale: boolean;
+  /** Token other machines' hubs present to this host (Authorization: Bearer). */
+  hostToken: string;
+  /** Token that unlocks the local UI (exchanged for an HttpOnly cookie). */
+  uiToken: string;
+  tailscale: {
+    /** Who may connect over Tailscale besides holding the host token. */
+    identityCheck: IdentityCheck;
+    allowedLogins: string[];
+  };
+  terminal: {
+    scrollback: number;
+    snapshotScrollback: number;
+  };
+  /** Extra agents or overrides of the built-in ones (matched by id). */
+  agents: CustomAgentConfig[];
+}
+
+export function defaultDataDir(): string {
+  if (process.env.ACC_HOME) return path.resolve(process.env.ACC_HOME);
+  const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(base, 'AgentControlCenter');
+}
+
+export function newToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function readJson<T>(file: string): T | undefined {
+  try {
+    // Windows PowerShell 5.1 writes UTF-8 with a BOM; JSON.parse rejects it.
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Write via a temp file + rename so a crash never leaves half a JSON file behind. */
+export function writeJsonAtomic(file: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+/**
+ * undefined when the file does not exist. A file that exists but cannot be read or
+ * parsed throws: config.json holds the machine's identity and tokens, and people edit
+ * it by hand, so it must never be silently replaced.
+ */
+function readConfigFile(file: string): Partial<DaemonConfig> | undefined {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new Error(`Cannot read ${file}: ${(err as Error).message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.replace(/^﻿/, ''));
+  } catch (err) {
+    throw new Error(`${file} is not valid JSON (${(err as Error).message}). Fix it, or delete it to start over with a new identity and new tokens.`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(`${file} must contain a JSON object.`);
+  return parsed as Partial<DaemonConfig>;
+}
+
+export function loadConfig(dir: string): DaemonConfig {
+  const file = path.join(dir, 'config.json');
+  const raw = readConfigFile(file) ?? {};
+  const cfg: DaemonConfig = {
+    version: 1,
+    machineId: typeof raw.machineId === 'string' && raw.machineId ? raw.machineId : randomUUID(),
+    port: Number.isInteger(raw.port) ? (raw.port as number) : DEFAULT_PORT,
+    bindTailscale: raw.bindTailscale ?? true,
+    hostToken: typeof raw.hostToken === 'string' && raw.hostToken.length >= 32 ? raw.hostToken : newToken(),
+    uiToken: typeof raw.uiToken === 'string' && raw.uiToken.length >= 32 ? raw.uiToken : newToken(),
+    tailscale: {
+      identityCheck: (['same-user', 'allowlist', 'off'] as const).includes(raw.tailscale?.identityCheck as IdentityCheck)
+        ? (raw.tailscale!.identityCheck as IdentityCheck)
+        : 'same-user',
+      allowedLogins: Array.isArray(raw.tailscale?.allowedLogins) ? raw.tailscale!.allowedLogins.filter((x) => typeof x === 'string') : [],
+    },
+    terminal: {
+      scrollback: clampInt(raw.terminal?.scrollback, 500, 50_000, 5_000),
+      snapshotScrollback: clampInt(raw.terminal?.snapshotScrollback, 100, 50_000, 3_000),
+    },
+    agents: Array.isArray(raw.agents) ? raw.agents.filter(isCustomAgent) : [],
+  };
+  if (JSON.stringify(cfg) !== JSON.stringify(raw)) writeJsonAtomic(file, cfg);
+  return cfg;
+}
+
+export function saveConfig(dir: string, cfg: DaemonConfig): void {
+  writeJsonAtomic(path.join(dir, 'config.json'), cfg);
+}
+
+function clampInt(v: unknown, min: number, max: number, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : fallback;
+}
+
+function isCustomAgent(v: unknown): v is CustomAgentConfig {
+  const a = v as CustomAgentConfig;
+  return !!a && typeof a.id === 'string' && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(a.id) && typeof a.command === 'string' && a.command.length > 0;
+}

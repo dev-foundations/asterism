@@ -1,0 +1,261 @@
+// Wire protocol shared by the daemon (host + hub) and the web UI.
+// The host API (/host/v1) is spoken between a hub and every machine's daemon;
+// the hub API (/api) is spoken between the UI and the local daemon.
+
+export const APP_ID = 'agent-control-center';
+export const APP_NAME = 'Agent Control Center';
+export const PROTOCOL_VERSION = 1;
+export const DEFAULT_PORT = 7420;
+
+// ---------------------------------------------------------------- agents & hosts
+
+export type AgentKind = 'agent' | 'shell';
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  vendor?: string;
+  kind: AgentKind;
+  command: string;
+  args: string[];
+  available: boolean;
+  resolvedPath?: string;
+  version?: string;
+}
+
+export interface TailscaleSelf {
+  online: boolean;
+  backendState?: string;
+  ipv4?: string;
+  ipv6?: string;
+  dnsName?: string;
+  hostName?: string;
+  tailnet?: string;
+  login?: string;
+}
+
+export interface OsInfo {
+  platform: string;
+  arch: string;
+  release: string;
+  build: number;
+  name: string;
+}
+
+export interface HostInfo {
+  app: typeof APP_ID;
+  protocolVersion: number;
+  appVersion: string;
+  machineId: string;
+  hostname: string;
+  user: string;
+  homeDir: string;
+  os: OsInfo;
+  agents: AgentInfo[];
+  tailscale: TailscaleSelf | null;
+  startedAt: number;
+}
+
+// ---------------------------------------------------------------- sessions
+
+export type SessionStatus = 'starting' | 'running' | 'exited';
+export type SessionActivity = 'busy' | 'idle';
+
+export interface SessionInfo {
+  id: string;
+  name: string;
+  agentId: string;
+  agentName: string;
+  agentKind: AgentKind;
+  cwd: string;
+  args: string[];
+  group: string;
+  persistent: boolean;
+  status: SessionStatus;
+  activity: SessionActivity;
+  /** Set when the program rang the bell or sent a desktop notification; cleared on input. */
+  attention: boolean;
+  notice?: string;
+  title: string;
+  pid?: number;
+  exitCode?: number;
+  exitReason?: string;
+  cols: number;
+  rows: number;
+  clients: number;
+  createdAt: number;
+  startedAt?: number;
+  exitedAt?: number;
+  lastOutputAt?: number;
+  lastInputAt?: number;
+}
+
+export interface CreateSessionRequest {
+  agentId: string;
+  cwd: string;
+  name?: string;
+  group?: string;
+  args?: string[];
+  cols?: number;
+  rows?: number;
+  persistent?: boolean;
+}
+
+export interface UpdateSessionRequest {
+  name?: string;
+  group?: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+}
+
+export interface FsListResponse {
+  path: string;
+  parent: string | null;
+  entries: FsEntry[];
+  roots: string[];
+  home: string;
+}
+
+/** Events pushed by a host on /host/v1/events. */
+export type HostEvent =
+  | { type: 'hello'; info: HostInfo; sessions: SessionInfo[] }
+  | { type: 'info'; info: HostInfo }
+  | { type: 'session'; session: SessionInfo }
+  | { type: 'session-removed'; id: string };
+
+// ---------------------------------------------------------------- terminal attach
+// Server -> client: JSON text frames for control, binary frames for terminal bytes.
+// After `attached`/`reset` the client must reset its terminal, resize it to cols x rows,
+// and then write every following binary frame in order (the first ones carry the
+// screen snapshot, the rest are live output).
+
+export type AttachServerMessage =
+  | { type: 'attached'; session: SessionInfo; cols: number; rows: number; windowsBuild?: number }
+  | { type: 'reset'; cols: number; rows: number }
+  | { type: 'resize'; cols: number; rows: number }
+  | { type: 'session'; session: SessionInfo }
+  | { type: 'exit'; exitCode?: number; reason?: string }
+  | { type: 'error'; message: string };
+
+// Client -> server: JSON text frames.
+export type AttachClientMessage =
+  | { type: 'input'; data: string }
+  | { type: 'resize'; cols: number; rows: number }
+  /** The client became the active view: its size wins and its terminal reports count. */
+  | { type: 'focus' };
+
+// ---------------------------------------------------------------- hub (UI <-> local daemon)
+
+export type MachineStatus = 'connecting' | 'online' | 'offline' | 'unauthorized' | 'incompatible' | 'error';
+
+export interface MachineView {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  isLocal: boolean;
+  status: MachineStatus;
+  error?: string;
+  latencyMs?: number;
+  lastSeen?: number;
+  addedAt: number;
+  info?: HostInfo;
+  sessions: SessionInfo[];
+}
+
+export interface HubState {
+  machines: MachineView[];
+  localMachineId: string;
+}
+
+export type HubEvent =
+  | { type: 'state'; state: HubState }
+  | { type: 'machine'; machine: MachineView }
+  | { type: 'machine-removed'; id: string };
+
+export interface AddMachineRequest {
+  pairingCode?: string;
+  name?: string;
+  host?: string;
+  port?: number;
+  token?: string;
+}
+
+export interface UpdateMachineRequest {
+  name?: string;
+  host?: string;
+  port?: number;
+  token?: string;
+}
+
+export interface TailnetPeer {
+  hostName: string;
+  dnsName?: string;
+  ipv4?: string;
+  os?: string;
+  online: boolean;
+  lastSeen?: string;
+  self: boolean;
+}
+
+export interface LocalMachineDetails {
+  machineId: string;
+  hostname: string;
+  port: number;
+  pairingCode: string | null;
+  pairingError?: string;
+  tailscale: TailscaleSelf | null;
+  tailscaleListening: boolean;
+  identityCheck: string;
+  dataDir: string;
+}
+
+// ---------------------------------------------------------------- pairing codes
+
+export interface PairingPayload {
+  v: 1;
+  name: string;
+  host: string;
+  dns?: string;
+  port: number;
+  token: string;
+}
+
+const PAIRING_PREFIX = 'ACC1.';
+
+function toBase64Url(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(text: string): string {
+  const padded = text.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((text.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+export function encodePairingCode(payload: Omit<PairingPayload, 'v'>): string {
+  return PAIRING_PREFIX + toBase64Url(JSON.stringify({ v: 1, ...payload }));
+}
+
+export function decodePairingCode(code: string): PairingPayload {
+  const trimmed = code.trim();
+  if (!trimmed.startsWith(PAIRING_PREFIX)) throw new Error('Not an Agent Control Center pairing code');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fromBase64Url(trimmed.slice(PAIRING_PREFIX.length)));
+  } catch {
+    throw new Error('Pairing code is damaged; copy it again');
+  }
+  const p = parsed as Partial<PairingPayload>;
+  if (p.v !== 1 || typeof p.host !== 'string' || typeof p.token !== 'string' || typeof p.port !== 'number') {
+    throw new Error('Pairing code is incomplete or from an unsupported version');
+  }
+  return { v: 1, name: typeof p.name === 'string' ? p.name : p.host, host: p.host, dns: p.dns, port: p.port, token: p.token };
+}

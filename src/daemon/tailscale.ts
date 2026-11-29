@@ -1,0 +1,158 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { TailnetPeer, TailscaleSelf } from '../shared/protocol.ts';
+
+/** 100.64.0.0/10 (Tailscale IPv4) or fd7a:115c:a1e0::/48 (Tailscale IPv6). */
+export function isTailnetAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const a = address.toLowerCase().replace(/^::ffff:/, '');
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(a);
+  if (v4) {
+    const first = Number(v4[1]);
+    const second = Number(v4[2]);
+    return first === 100 && second >= 64 && second <= 127;
+  }
+  return a.startsWith('fd7a:115c:a1e0:');
+}
+
+/** This machine's Tailscale addresses, read from the network interfaces (no CLI call). */
+export function localTailscaleAddresses(): { ipv4?: string; ipv6?: string } {
+  const out: { ipv4?: string; ipv6?: string } = {};
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.internal || !isTailnetAddress(a.address)) continue;
+      if (a.family === 'IPv4') out.ipv4 ??= a.address;
+      else out.ipv6 ??= a.address;
+    }
+  }
+  return out;
+}
+
+let cliPath: string | null | undefined;
+
+function tailscaleCli(): string | null {
+  if (cliPath !== undefined) return cliPath;
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          ...(process.env.PATH ?? '').split(';').map((d) => path.join(d.trim(), 'tailscale.exe')),
+          path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Tailscale', 'tailscale.exe'),
+        ]
+      : [...(process.env.PATH ?? '').split(':').map((d) => path.join(d, 'tailscale')), '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
+  cliPath = candidates.find((c) => c && fs.existsSync(c)) ?? null;
+  return cliPath;
+}
+
+function runCli(args: string[], timeoutMs = 6_000): Promise<string> {
+  const cli = tailscaleCli();
+  if (!cli) return Promise.reject(new Error('Tailscale CLI not found'));
+  return new Promise((resolve, reject) => {
+    execFile(cli, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(new Error((stderr || err.message).trim()));
+      else resolve(stdout);
+    });
+  });
+}
+
+interface RawNode {
+  HostName?: string;
+  DNSName?: string;
+  OS?: string;
+  TailscaleIPs?: string[];
+  Online?: boolean;
+  LastSeen?: string;
+  UserID?: number;
+}
+
+interface RawStatus {
+  BackendState?: string;
+  Self?: RawNode;
+  Peer?: Record<string, RawNode>;
+  User?: Record<string, { LoginName?: string }>;
+  CurrentTailnet?: { Name?: string; MagicDNSSuffix?: string };
+}
+
+export interface TailscaleStatus {
+  self: TailscaleSelf;
+  peers: TailnetPeer[];
+}
+
+let statusCache: { at: number; value: TailscaleStatus | null } | undefined;
+let statusInflight: Promise<TailscaleStatus | null> | undefined;
+
+export async function tailscaleStatus(maxAgeMs = 15_000): Promise<TailscaleStatus | null> {
+  if (statusCache && Date.now() - statusCache.at < maxAgeMs) return statusCache.value;
+  statusInflight ??= runCli(['status', '--json'])
+    .then((out) => parseStatus(JSON.parse(out) as RawStatus))
+    .catch(() => {
+      const local = localTailscaleAddresses();
+      return local.ipv4 ? { self: { online: true, ipv4: local.ipv4, ipv6: local.ipv6 }, peers: [] } : null;
+    })
+    .then((value) => {
+      statusCache = { at: Date.now(), value };
+      statusInflight = undefined;
+      return value;
+    });
+  return statusInflight;
+}
+
+export function cachedTailscaleSelf(): TailscaleSelf | null {
+  return statusCache?.value?.self ?? null;
+}
+
+function parseStatus(raw: RawStatus): TailscaleStatus {
+  const selfNode = raw.Self ?? {};
+  const login = selfNode.UserID !== undefined ? raw.User?.[String(selfNode.UserID)]?.LoginName : undefined;
+  const ips = selfNode.TailscaleIPs ?? [];
+  const self: TailscaleSelf = {
+    online: raw.BackendState === 'Running',
+    backendState: raw.BackendState,
+    ipv4: ips.find((ip) => ip.includes('.')),
+    ipv6: ips.find((ip) => ip.includes(':')),
+    dnsName: selfNode.DNSName?.replace(/\.$/, ''),
+    hostName: selfNode.HostName,
+    tailnet: raw.CurrentTailnet?.Name,
+    login,
+  };
+  const peers: TailnetPeer[] = Object.values(raw.Peer ?? {}).map((p) => ({
+    hostName: p.HostName ?? p.DNSName?.split('.')[0] ?? '?',
+    dnsName: p.DNSName?.replace(/\.$/, ''),
+    ipv4: (p.TailscaleIPs ?? []).find((ip) => ip.includes('.')),
+    os: p.OS,
+    online: !!p.Online,
+    lastSeen: p.LastSeen,
+    self: false,
+  }));
+  peers.sort((a, b) => Number(b.online) - Number(a.online) || a.hostName.localeCompare(b.hostName));
+  return { self, peers };
+}
+
+export interface WhoIs {
+  login?: string;
+  node?: string;
+  tagged: boolean;
+}
+
+const whoisCache = new Map<string, { at: number; value: WhoIs | null }>();
+
+/** Ask the local tailscaled who owns a tailnet address. Cached for a minute. */
+export async function whois(address: string): Promise<WhoIs | null> {
+  const ip = address.replace(/^::ffff:/, '');
+  const hit = whoisCache.get(ip);
+  if (hit && Date.now() - hit.at < 60_000) return hit.value;
+  let value: WhoIs | null = null;
+  try {
+    const raw = JSON.parse(await runCli(['whois', '--json', ip])) as {
+      Node?: { Name?: string; Tags?: string[] };
+      UserProfile?: { LoginName?: string };
+    };
+    const tagged = (raw.Node?.Tags?.length ?? 0) > 0;
+    value = { login: tagged ? undefined : raw.UserProfile?.LoginName, node: raw.Node?.Name?.replace(/\.$/, ''), tagged };
+  } catch {
+    value = null;
+  }
+  whoisCache.set(ip, { at: Date.now(), value });
+  return value;
+}
