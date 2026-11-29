@@ -40,9 +40,9 @@ export interface DaemonConfig {
 }
 
 export function defaultDataDir(): string {
-  if (process.env.ACC_HOME) return path.resolve(process.env.ACC_HOME);
+  if (process.env.ASTERISM_HOME) return path.resolve(process.env.ASTERISM_HOME);
   const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
-  return path.join(base, 'AgentControlCenter');
+  return path.join(base, 'Asterism');
 }
 
 export function newToken(): string {

@@ -4,7 +4,7 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 /// <summary>A healthy daemon the window can sign in to.</summary>
 internal sealed record DaemonEndpoint(int Port, string UiToken)
@@ -22,7 +22,7 @@ internal sealed class DaemonException(string title, string message) : Exception(
     public string Title { get; } = title;
 }
 
-/// <summary>Finds, starts and health-checks the local Agent Control Center daemon.</summary>
+/// <summary>Finds, starts and health-checks the local Asterism daemon.</summary>
 internal sealed class DaemonLauncher(string dataDir, string exeDir)
 {
     public const int DefaultPort = 7420;
@@ -53,9 +53,9 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
 
     public static string ResolveDataDir()
     {
-        string? home = Environment.GetEnvironmentVariable("ACC_HOME");
+        string? home = Environment.GetEnvironmentVariable("ASTERISM_HOME");
         return string.IsNullOrWhiteSpace(home)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgentControlCenter")
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Asterism")
             : Path.GetFullPath(home);
     }
 
@@ -111,7 +111,7 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
             }
 
             string body = await response.Content.ReadAsStringAsync(cancellationToken);
-            return JsonSerializer.Deserialize<HealthJson>(body, JsonOptions)?.App == "agent-control-center";
+            return JsonSerializer.Deserialize<HealthJson>(body, JsonOptions)?.App == "asterism";
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested
             && ex is HttpRequestException or JsonException or OperationCanceledException)
@@ -124,8 +124,8 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
     private void StartDaemon()
     {
         DaemonCommand command = FindCommand() ?? throw new DaemonException(
-            "Agent Control Center service not found",
-            "Run `acc start` or reinstall Agent Control Center.");
+            "Asterism service not found",
+            "Run `asterism start` or reinstall Asterism.");
 
         var startInfo = new ProcessStartInfo(command.Node)
         {
@@ -147,7 +147,7 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
-            throw new DaemonException("Could not start the Agent Control Center service", $"{command.Node}: {ex.Message}");
+            throw new DaemonException("Could not start the Asterism service", $"{command.Node}: {ex.Message}");
         }
     }
 
@@ -175,11 +175,11 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
 
     private DaemonException StartTimedOut(bool healthy, int port) => healthy
         ? new DaemonException(
-            "Agent Control Center is not ready",
+            "Asterism is not ready",
             $"The service is running, but {Path.Combine(DataDir, "config.json")} has no uiToken.")
         : new DaemonException(
-            "Agent Control Center did not start",
-            $"Nothing answered on http://127.0.0.1:{port} within {StartTimeout.TotalSeconds:0} seconds. Try `acc start` in a terminal to see what went wrong.");
+            "Asterism did not start",
+            $"Nothing answered on http://127.0.0.1:{port} within {StartTimeout.TotalSeconds:0} seconds. Try `asterism start` in a terminal to see what went wrong.");
 
     // Missing, locked or half-written files read as null: the daemon may be rewriting them while we poll.
     private static T? ReadJson<T>(string path) where T : class

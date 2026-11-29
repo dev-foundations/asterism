@@ -121,9 +121,9 @@ export function App() {
       <div className="signed-out">
         <div className="card">
           <KeyRound size={28} color="var(--accent-text)" />
-          <h2 style={{ margin: 0 }}>Sign in to Agent Control Center</h2>
+          <h2 style={{ margin: 0 }}>Sign in to Asterism</h2>
           <p className="muted" style={{ margin: 0 }}>
-            This window is not signed in. Open the Agent Control Center desktop app, or run <code>acc open</code> in a terminal on this computer. Your sessions are still
+            This window is not signed in. Open the Asterism desktop app, or run <code>asterism open</code> in a terminal on this computer. Your sessions are still
             running.
           </p>
         </div>

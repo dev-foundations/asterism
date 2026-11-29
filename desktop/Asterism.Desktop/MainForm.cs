@@ -4,13 +4,13 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 /// <summary>The application window: the daemon's web UI hosted in WebView2.</summary>
 internal sealed class MainForm : Form
 {
-    private const string AppTitle = "Agent Control Center";
-    private const string UserAgentSuffix = " AgentControlCenterDesktop/0.1.0";
+    private const string AppTitle = "Asterism";
+    private const string UserAgentSuffix = " AsterismDesktop/0.2.0";
 
     private static readonly Color Background = Color.FromArgb(0x0B, 0x0F, 0x19);
     private static readonly Size MinimumLogicalSize = new(960, 600);
@@ -21,7 +21,7 @@ internal sealed class MainForm : Form
     private readonly string placementPath;
     private readonly WebView2 webView = new() { Dock = DockStyle.Fill };
     private readonly CancellationTokenSource closing = new();
-    private readonly bool devToolsEnabled = Environment.GetEnvironmentVariable("ACC_DEVTOOLS") == "1";
+    private readonly bool devToolsEnabled = Environment.GetEnvironmentVariable("ASTERISM_DEVTOOLS") == "1";
 
     private DaemonEndpoint? endpoint;  // the daemon whose page is (or was last) loaded
     private ulong? appNavigationId;    // latest navigation to the daemon's origin, so its failure can be reported
@@ -195,7 +195,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            ShowError("Agent Control Center could not start", ex.Message);
+            ShowError("Asterism could not start", ex.Message);
         }
         finally
         {
@@ -247,7 +247,7 @@ internal sealed class MainForm : Form
         string reason = e.HttpStatusCode > 0 ? $" (HTTP {e.HttpStatusCode})"
             : e.WebErrorStatus != CoreWebView2WebErrorStatus.Unknown ? $" ({e.WebErrorStatus})"
             : "";
-        ShowError("Can't reach Agent Control Center",
+        ShowError("Can't reach Asterism",
             $"The page failed to load{reason}. The service may have stopped; Retry starts it again.");
     }
 
@@ -362,7 +362,7 @@ internal sealed class MainForm : Form
 
     private static Icon? LoadAppIcon()
     {
-        using Stream? stream = typeof(MainForm).Assembly.GetManifestResourceStream("AgentControlCenter.app.ico");
+        using Stream? stream = typeof(MainForm).Assembly.GetManifestResourceStream("Asterism.app.ico");
         return stream is null ? null : new Icon(stream);
     }
 

@@ -4,7 +4,7 @@ import { defineConfig } from 'vite';
 
 // `npm run dev:web` serves the UI with hot reload and proxies API calls to a daemon
 // started with `npm run dev` (which allows the Vite origin).
-const daemon = process.env.ACC_DEV_DAEMON ?? 'http://127.0.0.1:7420';
+const daemon = process.env.ASTERISM_DEV_DAEMON ?? 'http://127.0.0.1:7420';
 
 export default defineConfig({
   root: fileURLToPath(new URL('./src/web', import.meta.url)),

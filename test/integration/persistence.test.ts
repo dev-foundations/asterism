@@ -49,15 +49,15 @@ describe('persistence after disconnection', () => {
     const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
     const first = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
     await first.waitFor(/PS [A-Z]:\\.*>/, 30_000);
-    first.type('$acc = "persist-" + (6*7) + "-" + $PID\r');
+    first.type('$session = "persist-" + (6*7) + "-" + $PID\r');
     await sleep(500);
     first.kill();
     await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 0, 10_000, 'viewer detached');
 
     const second = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
     // The command typed before the disconnect is still on screen.
-    await second.waitFor('$acc = "persist-"');
-    second.type('$acc\r');
+    await second.waitFor('$session = "persist-"');
+    second.type('$session\r');
     await second.waitFor(`persist-42-${s.pid}`);
     second.close();
     await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);

@@ -35,7 +35,7 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export function setAttention(count: number): void {
-  document.title = count > 0 ? `(${count}) Agent Control Center` : 'Agent Control Center';
+  document.title = count > 0 ? `(${count}) Asterism` : 'Asterism';
   postToShell({ type: 'attention', active: count > 0, count });
 }
 

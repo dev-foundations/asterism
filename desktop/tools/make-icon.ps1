@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-Generates the Agent Control Center icon files.
+Generates the Asterism icon files.
 
 .DESCRIPTION
 Draws a rounded square with a diagonal indigo-to-violet gradient (#4F46E5 to #7C3AED) and a white ">_"
 prompt glyph using System.Drawing, then writes:
-  desktop/AgentControlCenter.Desktop/app.ico  (16, 24, 32, 48, 64, 128 and 256 px, PNG-encoded frames)
+  desktop/Asterism.Desktop/app.ico  (16, 24, 32, 48, 64, 128 and 256 px, PNG-encoded frames)
   desktop/assets/icon-256.png
 Works in Windows PowerShell 5.1 and in PowerShell 7 on Windows. If System.Drawing fails to load in pwsh, run:
   powershell.exe -NoProfile -File desktop/tools/make-icon.ps1
@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
 $desktopDir = Split-Path -Parent $PSScriptRoot
-$icoPath = Join-Path $desktopDir 'AgentControlCenter.Desktop\app.ico'
+$icoPath = Join-Path $desktopDir 'Asterism.Desktop\app.ico'
 $pngPath = Join-Path $desktopDir 'assets\icon-256.png'
 $sizes = @(16, 24, 32, 48, 64, 128, 256)
 

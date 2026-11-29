@@ -1,6 +1,6 @@
 # Security
 
-Agent Control Center gives terminal access to your machines, so treat every credential it
+Asterism gives terminal access to your machines, so treat every credential it
 uses like a password for that machine.
 
 ## What it never does
@@ -21,7 +21,7 @@ uses like a password for that machine.
 
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
-| Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `acc` and the hub with tokens |
+| Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
 | Remote | `<this PC's Tailscale IPv4>:7420` | Host API only (never the UI or hub API) | Tailnet peers with the host token **and** a passing identity check |
 
 Nothing listens on the LAN or public interfaces. The installer's firewall rule admits the
@@ -33,7 +33,7 @@ narrow it further.
 **Local UI**
 - A random 256-bit `uiToken` (in `config.json`) is exchanged once at
   `/auth/login?token=…` for an `HttpOnly; SameSite=Strict` cookie. The desktop app and
-  `acc open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`.
+  `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`.
 - Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, which defeats
   DNS-rebinding pages.
 - WebSocket upgrades and state-changing requests must come from the UI's own origin.
@@ -50,7 +50,7 @@ narrow it further.
   - `allowlist`: only the logins in `tailscale.allowedLogins`.
   - `off`: any tailnet device that has the token.
 - **Token**: a random 256-bit `hostToken` per machine, checked in constant time. The
-  pairing code carries it. Rotate it with `acc rotate-token`; every hub then has to pair
+  pairing code carries it. Rotate it with `asterism rotate-token`; every hub then has to pair
   again.
 
 **Process**
@@ -63,7 +63,7 @@ narrow it further.
 
 ## Files
 
-`%LOCALAPPDATA%\AgentControlCenter\` (readable only by you and administrators):
+`%LOCALAPPDATA%\Asterism\` (readable only by you and administrators):
 
 | File | Contains |
 |---|---|
@@ -78,7 +78,7 @@ narrow it further.
 
 ## If something leaks
 
-- **Pairing code / host token leaked**: run `acc rotate-token` on that machine, then pair
+- **Pairing code / host token leaked**: run `asterism rotate-token` on that machine, then pair
   it again from your hub.
 - **`uiToken` leaked**: edit `config.json` and delete `uiToken`; a new one is generated
   at the next start. Then sign in again from the Start menu entry.

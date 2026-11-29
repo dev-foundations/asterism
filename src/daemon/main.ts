@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// Agent Control Center command line.
-//   acc serve         run the daemon in the foreground (what the logon task runs)
-//   acc start         start the daemon in the background if it is not running
-//   acc stop          stop the daemon (ends every session on this machine)
-//   acc status        show daemon, Tailscale and session status
-//   acc open          open the UI in the default browser (signs you in)
-//   acc pair          print this machine's pairing code for another hub
-//   acc rotate-token  invalidate the pairing code (remote hubs must pair again)
-//   acc url           print the sign-in URL
+// Asterism command line.
+//   asterism serve         run the daemon in the foreground (what the logon task runs)
+//   asterism start         start the daemon in the background if it is not running
+//   asterism stop          stop the daemon (ends every session on this machine)
+//   asterism status        show daemon, Tailscale and session status
+//   asterism open          open the UI in the default browser (signs you in)
+//   asterism pair          print this machine's pairing code for another hub
+//   asterism rotate-token  invalidate the pairing code (remote hubs must pair again)
+//   asterism url           print the sign-in URL
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +25,7 @@ function out(line = ''): void {
 }
 
 function fail(message: string): never {
-  process.stderr.write(`acc: ${message}\n`);
+  process.stderr.write(`asterism: ${message}\n`);
   process.exit(1);
 }
 
@@ -39,7 +39,7 @@ function local() {
 async function healthy(base: string): Promise<boolean> {
   try {
     const res = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1_500) });
-    return ((await res.json()) as { app?: string }).app === 'agent-control-center';
+    return ((await res.json()) as { app?: string }).app === 'asterism';
   } catch {
     return false;
   }
@@ -98,8 +98,8 @@ async function main(): Promise<void> {
         }
         throw err;
       }
-      out(`Agent Control Center ${APP_VERSION} listening on http://127.0.0.1:${daemon.port}`);
-      out(`Open the UI: acc open   (data: ${daemon.dir})`);
+      out(`Asterism ${APP_VERSION} listening on http://127.0.0.1:${daemon.port}`);
+      out(`Open the UI: asterism open   (data: ${daemon.dir})`);
       const stop = () => void daemon.close().finally(() => process.exit(0));
       process.on('SIGINT', stop);
       process.on('SIGTERM', stop);
@@ -110,25 +110,25 @@ async function main(): Promise<void> {
     }
     case 'start':
       await ensureRunning();
-      out(`Agent Control Center is running on ${local().base}`);
+      out(`Asterism is running on ${local().base}`);
       return;
     case 'stop': {
       const { base } = local();
-      if (!(await healthy(base))) return out('Agent Control Center is not running');
+      if (!(await healthy(base))) return out('Asterism is not running');
       await api('POST', '/api/admin/shutdown');
       for (let i = 0; i < 40 && (await healthy(base)); i++) await new Promise((r) => setTimeout(r, 250));
-      out('Agent Control Center stopped');
+      out('Asterism stopped');
       return;
     }
     case 'status': {
       const { base, dir } = local();
       if (!(await healthy(base))) {
-        out(`Agent Control Center is not running (data: ${dir})`);
+        out(`Asterism is not running (data: ${dir})`);
         process.exitCode = 3;
         return;
       }
       const [state, details] = await Promise.all([api<HubState>('GET', '/api/state'), api<LocalMachineDetails>('GET', '/api/local')]);
-      out(`Agent Control Center ${APP_VERSION} on ${base}`);
+      out(`Asterism ${APP_VERSION} on ${base}`);
       out(`Tailscale: ${details.tailscale?.online ? `connected as ${details.tailscale.ipv4 ?? '?'}` : 'not connected'}; remote listener ${details.tailscaleListening ? 'on' : 'off'}`);
       for (const m of state.machines) {
         const running = m.sessions.filter((s) => s.status !== 'exited').length;
@@ -163,9 +163,9 @@ async function main(): Promise<void> {
       return;
     }
     case 'rotate-token': {
-      if (!(await healthy(local().base))) fail('start the daemon first (acc start)');
+      if (!(await healthy(local().base))) fail('start the daemon first (asterism start)');
       await api('POST', '/api/local/rotate-token');
-      out('Host token rotated. Previously paired hubs are disconnected; pair them again with `acc pair`.');
+      out('Host token rotated. Previously paired hubs are disconnected; pair them again with `asterism pair`.');
       return;
     }
     case 'version':
@@ -178,7 +178,7 @@ async function main(): Promise<void> {
       out(fs.readFileSync(entry, 'utf8').split('\n').slice(1, 10).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
       return;
     default:
-      fail(`unknown command "${command}" (try: acc help)`);
+      fail(`unknown command "${command}" (try: asterism help)`);
   }
 }
 

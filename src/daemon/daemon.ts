@@ -81,7 +81,7 @@ const MIME: Record<string, string> = {
 function findWebDir(explicit?: string): string | undefined {
   // src/daemon and dist/daemon are both two levels below the app root; the UI is
   // always the built copy in <root>/dist/web (never the sources in src/web).
-  const candidates = [explicit, process.env.ACC_WEB_DIR, path.resolve(moduleDir, '../../dist/web')];
+  const candidates = [explicit, process.env.ASTERISM_WEB_DIR, path.resolve(moduleDir, '../../dist/web')];
   return candidates.find((c): c is string => !!c && fs.existsSync(path.join(c, 'index.html')));
 }
 
@@ -167,7 +167,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   });
 
   const webDir = findWebDir(opts.webDir);
-  const cookieName = () => `acc_ui_${port}`;
+  const cookieName = () => `asterism_ui_${port}`;
   const allowedHosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const allowedOrigins = () =>
     new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(opts.dev ? ['http://localhost:5173', 'http://127.0.0.1:5173'] : [])]);
@@ -252,7 +252,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if (p === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION, pid: process.pid });
     if (p === '/auth/login') {
       if (!safeEqual(url.searchParams.get('token') ?? undefined, config.uiToken)) {
-        return sendHtml(res, 401, 'Sign-in link not valid', 'Open Agent Control Center from the desktop app, or run <code>acc open</code>.');
+        return sendHtml(res, 401, 'Sign-in link not valid', 'Open Asterism from the desktop app, or run <code>asterism open</code>.');
       }
       const next = url.searchParams.get('next') ?? '/';
       // A path on this site only. Browsers drop tabs and newlines and read "\" as "/", so
@@ -367,7 +367,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
       sessions.removeAllListeners();
       hostApi.close();
-      if (await isOurDaemon(port)) throw new AlreadyRunningError(`Agent Control Center is already running on port ${port}`);
+      if (await isOurDaemon(port)) throw new AlreadyRunningError(`Asterism is already running on port ${port}`);
       throw new Error(`Port ${port} is used by another program; change "port" in ${path.join(dir, 'config.json')}`);
     }
     throw err;

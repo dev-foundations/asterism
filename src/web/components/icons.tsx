@@ -4,12 +4,12 @@ export function Logo({ size = 30 }: { size?: number }) {
   return (
     <svg className="brand-logo" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
       <defs>
-        <linearGradient id="acc-logo" x1="0" y1="0" x2="1" y2="1">
+        <linearGradient id="asterism-logo" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#4f46e5" />
           <stop offset="1" stopColor="#7c3aed" />
         </linearGradient>
       </defs>
-      <rect width="64" height="64" rx="15" fill="url(#acc-logo)" />
+      <rect width="64" height="64" rx="15" fill="url(#asterism-logo)" />
       <path d="M17 22l11 10-11 10" fill="none" stroke="#fff" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M33 43h14" stroke="#fff" strokeWidth="5.5" strokeLinecap="round" />
     </svg>

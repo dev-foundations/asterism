@@ -5,18 +5,18 @@
 ```
  PC you work from                                            Remote PC (Tailscale)
 ┌────────────────────────────────────────────────┐          ┌──────────────────────────────────┐
-│ Desktop window (WebView2) or browser           │          │ acc service (same program)        │
+│ Desktop window (WebView2) or browser           │          │ asterism service (same program)   │
 │   React UI + xterm.js (WebGL)                  │          │                                   │
 │        │ HTTP + WebSocket, 127.0.0.1 only      │          │  host API  /host/v1               │
 │        ▼                                       │  WS/HTTP │   ├─ sessions ──► ConPTY ──► claude│
-│ acc service                                    │ over the │   │              ConPTY ──► codex │
+│ asterism service                               │ over the │   │              ConPTY ──► codex │
 │   hub API /api ── machine registry, links ─────┼──tailnet─┼──►│   headless xterm per session  │
 │   host API /host/v1 (local machine)            │ (token)  │   └─ folder browser, agent info   │
 │     └─ sessions ──► ConPTY ──► claude / codex  │          │  listens on its Tailscale IP only │
 └────────────────────────────────────────────────┘          └──────────────────────────────────┘
 ```
 
-Every PC runs the same **service** (`acc serve`, Node.js + TypeScript). It plays two roles:
+Every PC runs the same **service** (`asterism serve`, Node.js + TypeScript). It plays two roles:
 
 - **Host** (every PC): owns the sessions on that PC. Each session is a CLI started inside
   a Windows pseudoconsole through `node-pty`, the terminal layer of VS Code. A headless

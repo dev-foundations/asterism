@@ -33,7 +33,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
-    throw new ApiError(0, 'The Agent Control Center service is not reachable');
+    throw new ApiError(0, 'The Asterism service is not reachable');
   }
   if (res.status === 204) return undefined as T;
   const text = await res.text();

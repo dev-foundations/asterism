@@ -356,11 +356,11 @@ let parkingLot: HTMLDivElement | undefined;
 declare global {
   interface Window {
     /** Read-only view of the open terminals (state and text), for automated UI tests. */
-    __accTerminals?: () => { key: string; state: LinkState; cols: number; rows: number; text: string }[];
+    __asterismTerminals?: () => { key: string; state: LinkState; cols: number; rows: number; text: string }[];
   }
 }
 
-window.__accTerminals = () =>
+window.__asterismTerminals = () =>
   [...controllers.values()].map((c) => ({ key: c.key, state: c.getSnapshot().state, cols: c.term.cols, rows: c.term.rows, text: c.bufferText() }));
 
 /** Hidden container that keeps unmounted terminals alive (rendering pauses, data keeps flowing). */

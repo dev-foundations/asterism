@@ -14,14 +14,14 @@ import { isTailnetAddress } from '../../src/daemon/tailscale.ts';
 describe('pairing codes', () => {
   test('round-trip, including non-ASCII machine names', () => {
     const code = encodePairingCode({ name: 'Estación-Ñu', host: '100.101.102.103', port: 7420, token: 'abc_DEF-123' });
-    expect(code.startsWith('ACC1.')).toBe(true);
+    expect(code.startsWith('AST1.')).toBe(true);
     expect(decodePairingCode(`  ${code}\n`)).toEqual({ v: 1, name: 'Estación-Ñu', host: '100.101.102.103', dns: undefined, port: 7420, token: 'abc_DEF-123' });
   });
 
   test('reject foreign or damaged codes', () => {
-    expect(() => decodePairingCode('hello')).toThrow(/Not an Agent Control Center/);
-    expect(() => decodePairingCode('ACC1.%%%')).toThrow(/damaged/);
-    expect(() => decodePairingCode('ACC1.' + Buffer.from('{"v":1}').toString('base64url'))).toThrow(/incomplete/);
+    expect(() => decodePairingCode('hello')).toThrow(/Not an Asterism/);
+    expect(() => decodePairingCode('AST1.%%%')).toThrow(/damaged/);
+    expect(() => decodePairingCode('AST1.' + Buffer.from('{"v":1}').toString('base64url'))).toThrow(/incomplete/);
   });
 });
 
@@ -58,7 +58,7 @@ describe('session environment', () => {
     USERPROFILE: 'C:\\Users\\me',
     APPDATA: 'C:\\Users\\me\\AppData\\Roaming',
     SystemRoot: 'C:\\WINDOWS',
-    ACC_HOME: 'x',
+    ASTERISM_HOME: 'x',
     FOO: 'old',
   };
 
@@ -71,7 +71,7 @@ describe('session environment', () => {
       },
       'win32',
     );
-    for (const leaked of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_PID', 'GIT_EDITOR', 'GIT_TERMINAL_PROMPT', 'WT_SESSION', 'npm_lifecycle_event', 'ACC_HOME']) {
+    for (const leaked of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_PID', 'GIT_EDITOR', 'GIT_TERMINAL_PROMPT', 'WT_SESSION', 'npm_lifecycle_event', 'ASTERISM_HOME']) {
       expect(env[leaked], leaked).toBeUndefined();
     }
     expect(env.Path).toBe('C:\\Windows;C:\\Tools;C:\\Users\\me\\bin');
@@ -100,7 +100,7 @@ describe('session environment', () => {
 });
 
 describe('command resolution', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acc-resolve-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-resolve-'));
   const first = path.join(dir, 'first');
   const second = path.join(dir, 'second');
   fs.mkdirSync(first);
@@ -170,7 +170,7 @@ describe('small security helpers', () => {
 
 describe('configuration file', () => {
   test('a config.json that cannot be parsed is refused and left untouched', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'acc-config-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-config-'));
     try {
       const file = path.join(dir, 'config.json');
       const broken = '{\n  "port": 7420,\n  "agents": [],\n}\n'; // a hand edit with a trailing comma

@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 internal static class Program
 {
-    private const string AppTitle = "Agent Control Center";
-    private const string MutexName = @"Local\AgentControlCenter.Desktop";
+    private const string AppTitle = "Asterism";
+    private const string MutexName = @"Local\Asterism.Desktop";
     private const string RuntimeDownloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
 
     [STAThread]
@@ -65,7 +65,7 @@ internal static class Program
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            MessageBox.Show($"The Agent Control Center data folder cannot be used.\n\n{ex.Message}",
+            MessageBox.Show($"The Asterism data folder cannot be used.\n\n{ex.Message}",
                 AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return null;
         }
@@ -87,13 +87,13 @@ internal static class Program
         catch (Exception ex)
         {
             // For example WebView2Loader.dll failed to load: a packaging problem, not a missing runtime.
-            MessageBox.Show($"Agent Control Center could not load WebView2.\n\n{ex.Message}",
+            MessageBox.Show($"Asterism could not load WebView2.\n\n{ex.Message}",
                 AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
 
         DialogResult answer = MessageBox.Show(
-            "Agent Control Center needs the Microsoft Edge WebView2 Runtime, which is not installed.\n\n" +
+            "Asterism needs the Microsoft Edge WebView2 Runtime, which is not installed.\n\n" +
             $"Get it from {RuntimeDownloadUrl}\n\nOpen the download page now?",
             AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Error);
         if (answer == DialogResult.Yes)

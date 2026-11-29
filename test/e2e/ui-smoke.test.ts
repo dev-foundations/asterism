@@ -17,7 +17,7 @@ let page: Page;
 type TerminalProbe = { key: string; state: string; text: string };
 
 async function terminals(): Promise<TerminalProbe[]> {
-  return page.evaluate(() => (globalThis as unknown as { __accTerminals?: () => TerminalProbe[] }).__accTerminals?.() ?? []);
+  return page.evaluate(() => (globalThis as unknown as { __asterismTerminals?: () => TerminalProbe[] }).__asterismTerminals?.() ?? []);
 }
 
 describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {

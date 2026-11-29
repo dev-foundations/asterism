@@ -1,4 +1,4 @@
-# Agent Control Center
+# Asterism
 
 Manage many **genuine, interactive** Claude Code and Codex CLI sessions on your Windows
 machines, the local one and remote ones reached through Tailscale, from one window.
@@ -36,7 +36,7 @@ Build a release once, then install it on every PC:
 
 ```powershell
 npm ci
-npm run package          # -> release\AgentControlCenter-0.1.0-win-x64.zip
+npm run package          # -> release\Asterism-0.2.0-win-x64.zip
 ```
 
 On each Windows PC, unzip the release and run:
@@ -45,7 +45,7 @@ On each Windows PC, unzip the release and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The PC you work from then shows everything under **Start → Agent Control Center**. Add
+The PC you work from then shows everything under **Start → Asterism**. Add
 other PCs with the pairing code their installer prints. The full guide, including
 remote PCs, updates, uninstalling and troubleshooting, is in
 [docs/INSTALL.md](docs/INSTALL.md).

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Builds the Agent Control Center desktop window into dist/desktop/AgentControlCenter.exe.
+Builds the Asterism desktop window into dist/desktop/Asterism.exe.
 
 .NOTES
 The exe is a framework-dependent single file: the machine that runs it needs the .NET 10 Desktop Runtime
@@ -14,7 +14,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$project = Join-Path $repoRoot 'desktop/AgentControlCenter.Desktop'
+$project = Join-Path $repoRoot 'desktop/Asterism.Desktop'
 $output = Join-Path $repoRoot 'dist/desktop'
 
 $publishArgs = @(
@@ -31,5 +31,5 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE"
 }
 
-$exe = Get-Item (Join-Path $output 'AgentControlCenter.exe')
+$exe = Get-Item (Join-Path $output 'Asterism.exe')
 Write-Host ("Built {0} ({1:N1} MB)" -f $exe.FullName, ($exe.Length / 1MB))

@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   treeHidden: false,
 };
 
-const KEY = 'acc.settings.v1';
+const KEY = 'asterism.settings.v1';
 
 export function loadSettings(): Settings {
   try {

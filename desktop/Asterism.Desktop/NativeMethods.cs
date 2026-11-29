@@ -1,12 +1,12 @@
 using System.Runtime.InteropServices;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 /// <summary>Win32 helpers: dark title bar, taskbar flashing and single-instance activation.</summary>
 internal static class NativeMethods
 {
     // Window property that lets a second instance find the main window regardless of its title.
-    private const string MainWindowMarker = "AgentControlCenter.Desktop.MainWindow";
+    private const string MainWindowMarker = "Asterism.Desktop.MainWindow";
 
     private const int SW_RESTORE = 9;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;

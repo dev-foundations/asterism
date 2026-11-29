@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 /// <summary>Window bounds (normal state) and maximized flag, persisted in desktop.json.</summary>
 internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool Maximized)

@@ -238,7 +238,7 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
       case 'hello': {
         if (event.info.protocolVersion !== PROTOCOL_VERSION) {
           this.info = event.info;
-          this.setStatus('incompatible', `Protocol ${event.info.protocolVersion} is not supported (expected ${PROTOCOL_VERSION}); update Agent Control Center on both machines`);
+          this.setStatus('incompatible', `Protocol ${event.info.protocolVersion} is not supported (expected ${PROTOCOL_VERSION}); update Asterism on both machines`);
           ws.close();
           return;
         }
@@ -353,7 +353,7 @@ function describeNetworkError(err: unknown): string {
   if (e?.name === 'TimeoutError') return 'timed out';
   switch (code) {
     case 'ECONNREFUSED':
-      return 'connection refused (is Agent Control Center running there?)';
+      return 'connection refused (is Asterism running there?)';
     case 'ETIMEDOUT':
     case 'UND_ERR_CONNECT_TIMEOUT':
       return 'timed out (is the machine online in Tailscale?)';

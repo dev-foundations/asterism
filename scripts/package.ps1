@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Builds a self-contained release zip for Windows x64:
-    release\AgentControlCenter-<version>-win-x64.zip
+    release\Asterism-<version>-win-x64.zip
   containing the daemon + web UI, production node_modules (node-pty prebuilt ConPTY
   binaries), a private copy of the official Node.js runtime (SHA-256 verified against
   nodejs.org), the optional desktop app, and install.ps1 / uninstall.ps1.
@@ -24,7 +24,7 @@ Set-Location $root
 
 $pkg = Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $version = $pkg.version
-$name = "AgentControlCenter-$version-win-x64"
+$name = "Asterism-$version-win-x64"
 $releaseDir = Join-Path $root 'release'
 $stage = Join-Path $releaseDir $name
 $cache = Join-Path $releaseDir '.cache'
@@ -42,7 +42,7 @@ if (-not $SkipDesktop) {
   if (Get-Command dotnet -ErrorAction SilentlyContinue) {
     Step "Building desktop app"
     & (Join-Path $PSScriptRoot 'build-desktop.ps1')
-    $candidate = Join-Path $root 'dist\desktop\AgentControlCenter.exe'
+    $candidate = Join-Path $root 'dist\desktop\Asterism.exe'
     if (Test-Path $candidate) { $desktopExe = $candidate }
   } else {
     Write-Warning 'dotnet not found: skipping the desktop app (the browser UI still works).'
@@ -102,7 +102,7 @@ Copy-Item (Join-Path $extract 'node.exe') (Join-Path $stage 'runtime\node.exe')
 Copy-Item (Join-Path $extract 'LICENSE') (Join-Path $stage 'runtime\LICENSE.node.txt')
 
 Step "Adding launchers, installer and docs"
-Set-Content (Join-Path $stage 'acc.cmd') "@`"%~dp0runtime\node.exe`" `"%~dp0app\dist\daemon\main.js`" %*`r`n" -Encoding ascii -NoNewline
+Set-Content (Join-Path $stage 'asterism.cmd') "@`"%~dp0runtime\node.exe`" `"%~dp0app\dist\daemon\main.js`" %*`r`n" -Encoding ascii -NoNewline
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage
 New-Item -ItemType Directory -Force (Join-Path $stage 'docs') | Out-Null
@@ -117,7 +117,7 @@ Step "Smoke-checking the staged runtime"
 $v = & (Join-Path $stage 'runtime\node.exe') (Join-Path $stage 'app\dist\daemon\main.js') version
 if ($v -ne $version) { throw "Staged daemon reported version '$v', expected '$version'" }
 # require('node-pty') alone loads no native code on Windows: load both modules and run a real console.
-$smoke = Join-Path ([IO.Path]::GetTempPath()) "acc-pty-smoke-$PID.cjs"
+$smoke = Join-Path ([IO.Path]::GetTempPath()) "asterism-pty-smoke-$PID.cjs"
 Set-Content $smoke -Encoding ascii -Value @'
 const path = require('path');
 const ptyDir = process.argv[2];

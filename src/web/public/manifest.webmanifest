@@ -1,5 +1,5 @@
 {
-  "name": "Agent Control Center",
+  "name": "Asterism",
   "short_name": "Agents",
   "description": "Manage interactive Claude Code and Codex CLI sessions across your machines.",
   "start_url": "/",

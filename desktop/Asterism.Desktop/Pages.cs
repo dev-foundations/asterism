@@ -1,13 +1,13 @@
 using System.Net;
 
-namespace AgentControlCenter.Desktop;
+namespace Asterism.Desktop;
 
 /// <summary>Inline pages shown with NavigateToString while the daemon's UI is unavailable.</summary>
 internal static class Pages
 {
     public static string Loading() => Layout("""
         <div class="spinner" role="progressbar" aria-label="Starting"></div>
-        <h1>Starting Agent Control Center&hellip;</h1>
+        <h1>Starting Asterism&hellip;</h1>
         """);
 
     public static string Error(string title, string detail) => Layout($$"""
@@ -27,7 +27,7 @@ internal static class Pages
         </script>
         """);
 
-    // HTML-encodes the text; spans between backticks (commands such as `acc start`) become <code>.
+    // HTML-encodes the text; spans between backticks (commands such as `asterism start`) become <code>.
     private static string Encode(string text)
     {
         string[] parts = WebUtility.HtmlEncode(text).Split('`');
@@ -52,7 +52,7 @@ internal static class Pages
         <html lang="en">
         <head>
         <meta charset="utf-8">
-        <title>Agent Control Center</title>
+        <title>Asterism</title>
         <style>
           :root { color-scheme: dark; }
           html, body { height: 100%; margin: 0; }

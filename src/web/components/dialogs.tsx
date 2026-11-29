@@ -369,7 +369,7 @@ function AddMachineDialog() {
     >
       <div className="field">
         <div className="muted">
-          1. Install Agent Control Center on the other machine (see <code>docs/INSTALL.md</code>). 2. Run <code>acc pair</code> there and copy the pairing code. 3. Paste it
+          1. Install Asterism on the other machine (see <code>docs/INSTALL.md</code>). 2. Run <code>asterism pair</code> there and copy the pairing code. 3. Paste it
           below. Traffic only travels inside your tailnet, and the code works like a password for that machine.
         </div>
       </div>
@@ -384,7 +384,7 @@ function AddMachineDialog() {
       {mode === 'code' ? (
         <div className="field">
           <span className="field-label">Pairing code</span>
-          <textarea className="textarea mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="ACC1.eyJ2Ijox…" spellCheck={false} autoFocus />
+          <textarea className="textarea mono" value={code} onChange={(e) => setCode(e.target.value)} placeholder="AST1.eyJ2Ijox…" spellCheck={false} autoFocus />
           {preview && <span className={preview.startsWith('⚠') ? 'field-error' : 'field-hint'}>{preview}</span>}
         </div>
       ) : (
@@ -495,7 +495,7 @@ function MachineDialog({ machineId }: { machineId: string }) {
         <MachinePill machine={machine} />
         {machine.latencyMs !== undefined && machine.status === 'online' && <span className="pill">{machine.latencyMs} ms</span>}
         {info && <span className="pill">{info.os.name}</span>}
-        {info && <span className="pill">Agent Control Center {info.appVersion}</span>}
+        {info && <span className="pill">Asterism {info.appVersion}</span>}
         {info?.tailscale?.ipv4 && <span className="pill accent">Tailscale {info.tailscale.ipv4}</span>}
         {machine.status !== 'online' && machine.lastSeen && <span className="pill">Last seen {timeAgo(machine.lastSeen)}</span>}
       </div>

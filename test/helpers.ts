@@ -21,7 +21,7 @@ export interface TestDaemon {
 
 /** A real daemon (real ConPTY, real HTTP/WebSocket servers) in a throwaway data dir. */
 export async function startTestDaemon(opts: { remoteListener?: boolean; port?: number; home?: string } = {}): Promise<TestDaemon> {
-  const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'acc-test-'));
+  const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
   const workDir = path.join(home, 'work');
   fs.mkdirSync(workDir, { recursive: true });
   const configFile = path.join(home, 'config.json');

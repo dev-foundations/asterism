@@ -2,8 +2,8 @@
 // The host API (/host/v1) is spoken between a hub and every machine's daemon;
 // the hub API (/api) is spoken between the UI and the local daemon.
 
-export const APP_ID = 'agent-control-center';
-export const APP_NAME = 'Agent Control Center';
+export const APP_ID = 'asterism';
+export const APP_NAME = 'Asterism';
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7420;
 
@@ -224,7 +224,7 @@ export interface PairingPayload {
   token: string;
 }
 
-const PAIRING_PREFIX = 'ACC1.';
+const PAIRING_PREFIX = 'AST1.';
 
 function toBase64Url(text: string): string {
   const bytes = new TextEncoder().encode(text);
@@ -246,7 +246,7 @@ export function encodePairingCode(payload: Omit<PairingPayload, 'v'>): string {
 
 export function decodePairingCode(code: string): PairingPayload {
   const trimmed = code.trim();
-  if (!trimmed.startsWith(PAIRING_PREFIX)) throw new Error('Not an Agent Control Center pairing code');
+  if (!trimmed.startsWith(PAIRING_PREFIX)) throw new Error('Not an Asterism pairing code');
   let parsed: unknown;
   try {
     parsed = JSON.parse(fromBase64Url(trimmed.slice(PAIRING_PREFIX.length)));

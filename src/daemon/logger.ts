@@ -25,7 +25,7 @@ export class Logger {
   private readonly sink: LogSink;
   private readonly scope: string;
 
-  constructor(opts: LoggerOptions = {}, scope = 'acc', sink?: LogSink) {
+  constructor(opts: LoggerOptions = {}, scope = 'asterism', sink?: LogSink) {
     this.scope = scope;
     this.sink = sink ?? { file: opts.file, console: opts.console ?? false, level: opts.level ?? 'info', bytes: 0 };
     if (!sink && this.sink.file) {

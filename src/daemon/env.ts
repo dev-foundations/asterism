@@ -23,7 +23,7 @@ const SCRUB: RegExp[] = [
   /^ELECTRON_RUN_AS_NODE$/i,
   /^npm_/i,
   /^INIT_CWD$/i,
-  /^ACC_/i,
+  /^ASTERISM_/i,
   /^VITEST/i,
 ];
 
@@ -143,7 +143,7 @@ export function composeEnv(base: Record<string, string | undefined>, registry: R
   } else {
     for (const [k, v] of Object.entries(base)) if (typeof v === 'string' && !isScrubbed(k)) env.set(k, v);
   }
-  for (const name of env.names()) if (/^ACC_/i.test(name)) env.delete(name);
+  for (const name of env.names()) if (/^ASTERISM_/i.test(name)) env.delete(name);
   env.set('COLORTERM', 'truecolor');
   if (platform !== 'win32' && !env.get('TERM')) env.set('TERM', 'xterm-256color');
   return env.toObject();

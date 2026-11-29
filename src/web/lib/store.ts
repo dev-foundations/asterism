@@ -534,7 +534,7 @@ export async function reconnectMachine(id: string): Promise<void> {
 
 // ------------------------------------------------------------------ recent folders
 
-const RECENT_KEY = 'acc.recentFolders.v1';
+const RECENT_KEY = 'asterism.recentFolders.v1';
 
 export function recentFolders(machineId: string): string[] {
   try {

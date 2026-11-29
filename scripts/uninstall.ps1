@@ -1,19 +1,19 @@
 <#
 .SYNOPSIS
-  Removes Agent Control Center for the current user: stops the service (ending its
+  Removes Asterism for the current user: stops the service (ending its
   sessions), removes the sign-in task, firewall rule, Start menu entry, PATH entry and
   program files. Settings, tokens and machine list stay unless -RemoveData is given.
 #>
 [CmdletBinding()]
 param(
-  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\AgentControlCenter'),
+  [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'Programs\Asterism'),
   [switch]$RemoveData
 )
 
 $ErrorActionPreference = 'Stop'
-$dataDir = if ($env:ACC_HOME) { $env:ACC_HOME } else { Join-Path $env:LOCALAPPDATA 'AgentControlCenter' }
-$taskName = 'Agent Control Center'
-$ruleName = 'Agent Control Center (Tailscale only)'
+$dataDir = if ($env:ASTERISM_HOME) { $env:ASTERISM_HOME } else { Join-Path $env:LOCALAPPDATA 'Asterism' }
+$taskName = 'Asterism'
+$ruleName = 'Asterism (Tailscale only)'
 $node = Join-Path $InstallDir 'runtime\node.exe'
 $main = Join-Path $InstallDir 'app\dist\daemon\main.js'
 
@@ -37,7 +37,7 @@ if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) {
 }
 
 Step 'Removing the Start menu entry and PATH entry'
-Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Control Center.lnk') -ErrorAction SilentlyContinue
+Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Asterism.lnk') -ErrorAction SilentlyContinue
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($userPath) {
   $kept = ($userPath -split ';') | Where-Object { $_ -and ($_ -ne $InstallDir) }
@@ -53,4 +53,4 @@ if ($RemoveData) {
 } else {
   Write-Host "    Kept settings, tokens and the machine list in $dataDir (use -RemoveData to delete them)."
 }
-Write-Host 'Agent Control Center was removed.' -ForegroundColor Green
+Write-Host 'Asterism was removed.' -ForegroundColor Green

@@ -64,7 +64,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     const saved = readJson<PersistedSession[]>(this.file) ?? [];
     for (const s of saved) {
       if (!s?.meta?.id || this.sessions.has(s.meta.id)) continue;
-      const reason = s.wasRunning ? 'Ended because the Agent Control Center service stopped' : (s.exitReason ?? 'Exited');
+      const reason = s.wasRunning ? 'Ended because the Asterism service stopped' : (s.exitReason ?? 'Exited');
       const session = new Session(s.meta, { cols: s.cols, rows: s.rows }, this.sessionOptions(), {
         exitReason: reason,
         exitCode: s.wasRunning ? undefined : s.exitCode,
@@ -175,7 +175,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   async shutdown(): Promise<void> {
     const running = [...this.sessions.values()].filter((s) => s.running);
     this.persistNow(true);
-    await Promise.allSettled(running.map((s) => s.terminate('Ended because the Agent Control Center service stopped')));
+    await Promise.allSettled(running.map((s) => s.terminate('Ended because the Asterism service stopped')));
     for (const s of this.sessions.values()) s.dispose();
     if (this.persistTimer) clearTimeout(this.persistTimer);
   }
