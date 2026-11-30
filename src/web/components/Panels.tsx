@@ -1,6 +1,5 @@
 import {
   Archive,
-  ArchiveRestore,
   ChevronRight,
   Copy,
   Download,
@@ -38,9 +37,7 @@ import {
   archiveBlocker,
   archiveSession,
   archiveStopped,
-  archivedSessions,
   copySessionPath,
-  deleteAllArchived,
   deleteSession,
   exportTranscript,
   focusActivePaneSoon,
@@ -48,7 +45,6 @@ import {
   openSession,
   projectOf,
   restartSession,
-  restoreSession,
   sessionByRef,
   showDialog,
   stoppedArchivable,
@@ -219,12 +215,10 @@ export function SessionTreeActions() {
         title="Clean up, add machine"
         onClick={(e) => {
           const stopped = stoppedArchivable(allSessions(machines)).length;
-          const archived = archivedSessions(machines).filter(({ machine }) => machine.status === 'online').length;
           menu.open(
             e,
             [
               { label: `Archive stopped sessions (${stopped})`, icon: <Archive size={15} />, disabled: stopped === 0, onSelect: () => void archiveStopped(allSessions(machines)) },
-              { label: `Delete all archived (${archived})…`, icon: <Trash2 size={15} />, danger: true, disabled: archived === 0, onSelect: deleteAllArchived },
               { separator: true, label: '' },
               { label: 'Add machine…', icon: <Monitor size={15} />, onSelect: () => showDialog({ kind: 'add-machine' }) },
             ],
@@ -255,10 +249,8 @@ export function SessionTree() {
   const current = useStore((s) => activeRef(s));
   const grouping = useLayout((s) => s.grouping);
   const [q, setQ] = useState('');
-  // Archived starts closed: it is the place to restore or clean up, not to work.
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ archived: true });
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const menu = useMenu();
-  useNow(60_000);
   const open = useMemo(() => new Set(tabs.flatMap((t) => leaves(t.root).flatMap((l) => (l.ref ? [refKey(l.ref)] : [])))), [tabs]);
   const multiMachine = machines.length > 1;
   const toggle = (key: string) => setCollapsed((c) => ({ ...c, [key]: !c[key] }));
@@ -381,31 +373,6 @@ export function SessionTree() {
       });
   }
 
-  const archivedAll = archivedSessions(machines);
-  const archived = archivedAll.filter((it) => textMatch(q, it.session, it.machine));
-  const archivedOpen = !collapsed.archived;
-  const archivedRow = ({ machine, session }: SessionItem) => {
-    const ref = { machineId: machine.id, sessionId: session.id };
-    const online = machine.status === 'online';
-    const offline = online ? undefined : `${machine.name} is ${MACHINE_LABEL[machine.status].toLowerCase()}`;
-    return (
-      <div key={refKey(ref)} className="tree-row archived" data-session={session.id} onContextMenu={(e) => menu.open(e, sessionMenuItems(ref, session, machine))}>
-        <span className="tree-session" title={`${session.name}\n${session.cwd}\n${projectOf(session)} · ${machine.name} · archived ${timeAgo(session.archivedAt)}`}>
-          <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
-          <span className="label">{session.name}</span>
-        </span>
-        <span className="row-actions">
-          <button className="btn tiny ghost" aria-label={`Restore ${session.name}`} title={offline ?? 'Back to the list, stopped'} disabled={!online} onClick={() => void restoreSession(ref)}>
-            <ArchiveRestore size={13} /> Restore
-          </button>
-          <button className="icon-btn tiny danger" aria-label={`Delete ${session.name}`} title={offline ?? 'Delete…'} disabled={!online} onClick={() => deleteSession(ref)}>
-            <Trash2 size={14} />
-          </button>
-        </span>
-      </div>
-    );
-  };
-
   const total = allSessions(machines).length;
   return (
     <div className="tree">
@@ -442,24 +409,6 @@ export function SessionTree() {
       <div className="tree-body">
         {body}
         {total === 0 && grouping === 'project' && <div className="tree-empty">No sessions yet.</div>}
-        {archivedAll.length > 0 && (!q || archived.length > 0) && (
-          <div className="tree-group tree-archived">
-            <div className="tree-group-header">
-              <button className="tree-group-toggle" aria-expanded={archivedOpen} onClick={() => toggle('archived')} title="Archived sessions: stopped and out of the lists until you restore or delete them">
-                <ChevronRight size={14} className="chev" />
-                <Archive size={13} />
-                <span className="name">Archived</span>
-                <span className="tag">{archivedAll.length}</span>
-              </button>
-              {archivedOpen && (
-                <button className="btn tiny ghost danger" onClick={deleteAllArchived} disabled={!archivedAll.some(({ machine }) => machine.status === 'online')}>
-                  Delete all…
-                </button>
-              )}
-            </div>
-            {archivedOpen && archived.map(archivedRow)}
-          </div>
-        )}
       </div>
       {menu.element}
     </div>

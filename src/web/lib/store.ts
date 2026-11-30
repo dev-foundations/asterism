@@ -23,14 +23,15 @@ import {
   type Tab,
 } from './workspace.ts';
 
-export type Page = 'dashboard' | 'sessions' | 'machines' | 'projects' | 'settings';
-const PAGES: Page[] = ['dashboard', 'sessions', 'machines', 'projects', 'settings'];
+export type Page = 'dashboard' | 'sessions' | 'machines' | 'projects' | 'archive' | 'settings';
+const PAGES: Page[] = ['dashboard', 'sessions', 'machines', 'projects', 'archive', 'settings'];
 
 export const PAGE_LABEL: Record<Page, string> = {
   dashboard: 'Dashboard',
   sessions: 'Sessions',
   machines: 'Machines',
   projects: 'Projects',
+  archive: 'Archive',
   settings: 'Settings',
 };
 
@@ -697,7 +698,7 @@ function confirmArchive(ref: SessionRef): void {
   const s = sessionByRef(ref);
   confirmAction({
     title: `Archive ${s?.name ?? 'this session'}?`,
-    text: `${s?.agentName ?? 'The program'} is working. Archiving stops it now, as Stop does. You can restore the session later from Archived, stopped.`,
+    text: `${s?.agentName ?? 'The program'} is working. Archiving stops it now, as Stop does. You can restore the session later from Archive, stopped.`,
     confirmLabel: 'Stop and archive',
     danger: true,
     onConfirm: () => doArchive(ref, true),
@@ -718,7 +719,7 @@ async function doArchive(ref: SessionRef, force: boolean): Promise<void> {
   toast({
     kind: 'success',
     title: `${s?.name ?? 'The session'} archived`,
-    text: running ? 'Its program was stopped. Restore it from Archived, in the Sessions panel.' : 'Restore it from Archived, in the Sessions panel.',
+    text: running ? 'Its program was stopped. You can restore it from the Archive page.' : 'You can restore it from the Archive page.',
     action: { label: 'Undo', run: () => void undoArchive([{ ref, places }]) },
   });
 }
@@ -737,7 +738,7 @@ export async function archiveStopped(items: SessionItem[]): Promise<void> {
   toast({
     kind: failed ? 'error' : 'success',
     title: done.length === 1 ? `${done[0]!.name} archived` : `${done.length} sessions archived`,
-    text: failed ? `${failed} could not be archived; try again when their machine is reachable.` : 'Restore them from Archived, in the Sessions panel.',
+    text: failed ? `${failed} could not be archived; try again when their machine is reachable.` : 'You can restore them from the Archive page.',
     action: done.length ? { label: 'Undo', run: () => void undoArchive(done) } : undefined,
   });
 }

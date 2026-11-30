@@ -466,22 +466,6 @@ button.status-item:hover {
   border-radius: 8px;
 }
 
-.btn.tiny {
-  height: 22px;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 11.5px;
-  border-radius: 6px;
-}
-
-.btn.ghost.danger {
-  color: var(--danger-text);
-}
-
-.btn.ghost.danger:hover:not(:disabled) {
-  background: var(--danger-soft);
-}
-
 .icon-btn {
   width: 32px;
   height: 32px;
@@ -1169,8 +1153,8 @@ button.status-item:hover {
   margin-right: 2px;
 }
 
-/* A session row: the session's button, then Archive and Delete (on hover, keyboard focus,
-   the active session, and always in Archived). */
+/* A session row: the session's button, then Archive and Delete (on hover, keyboard focus
+   and the active session). */
 .tree-row {
   display: flex;
   align-items: center;
@@ -1190,8 +1174,7 @@ button.status-item:hover {
   font-weight: 560;
 }
 
-.tree-row.exited .label,
-.tree-row.archived .label {
+.tree-row.exited .label {
   color: var(--text-muted);
 }
 
@@ -1212,10 +1195,6 @@ button.status-item:hover {
   font-size: 13px;
 }
 
-span.tree-session {
-  cursor: default;
-}
-
 .row-actions {
   display: none;
   flex: none;
@@ -1226,22 +1205,14 @@ span.tree-session {
 
 .tree-row:hover .row-actions,
 .tree-row:focus-within .row-actions,
-.tree-row.active .row-actions,
-.tree-row.archived .row-actions {
+.tree-row.active .row-actions {
   display: inline-flex;
 }
 
 .tree-row:hover .tree-session,
 .tree-row:focus-within .tree-session,
-.tree-row.active .tree-session,
-.tree-row.archived .tree-session {
+.tree-row.active .tree-session {
   padding-right: 4px;
-}
-
-.tree-archived {
-  margin-top: 10px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
 }
 
 .segmented.tree-grouping {
@@ -1932,6 +1903,11 @@ span.tree-session {
 
 .table tbody tr:hover td {
   background: var(--bg-hover);
+}
+
+/* Rows that do nothing on click (the archive): only their buttons act. */
+.table.static tbody tr {
+  cursor: default;
 }
 
 .count-badge {

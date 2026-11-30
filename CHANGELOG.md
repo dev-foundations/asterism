@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — 2026-11-30
+
+- **Archive is a page of its own**, right after Projects in the icon bar: the archived
+  sessions with their project, machine and when they were archived, a search, **Restore**
+  and Delete on each one, and **Delete all…**. Its tooltip says how many there are.
+- The sessions panel no longer shows archived sessions, grouped by machine or by
+  project; its `⋯` menu keeps **Archive stopped sessions**, and the notice after
+  archiving points to the Archive page.
+
 ## 0.5.0 — 2026-11-30
 
 - **Archive sessions, restore them later.** Archive stops the program and moves the

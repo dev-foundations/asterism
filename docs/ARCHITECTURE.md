@@ -77,8 +77,8 @@ create ──► starting ──► running ──(program exits / Stop)──�
   sessions included) and stops the program as Stop does, also from *running*. The host
   refuses to archive a session that is working right now (starting, or output in the
   last 2.5 s) unless the request says `force`, so the UI asks first even if what it
-  showed was out of date. Archived sessions stay in the host's list; the UI leaves them
-  out of every list and pane. **Restore** clears the mark (the session stays exited);
+  showed was out of date. Archived sessions stay in the host's list; the UI shows them
+  only on its Archive page, never in the other lists or in a pane. **Restore** clears the mark (the session stays exited);
   Restart also clears it, so a hub before 0.5 can bring one back. **Delete** removes the
   record for good.
 - **Persistence boundary.** Sessions live as long as the service process on their

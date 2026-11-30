@@ -1,9 +1,9 @@
-import { Bell, CircleCheck, Folder, FolderKanban, Info, LayoutDashboard, Lock, Monitor, Settings, SquareTerminal, TriangleAlert, Unplug, X } from 'lucide-react';
+import { Archive, Bell, CircleCheck, Folder, FolderKanban, Info, LayoutDashboard, Lock, Monitor, Settings, SquareTerminal, TriangleAlert, Unplug, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { APP_NAME } from '../../shared/protocol.ts';
 import { MACHINE_LABEL, shortPath } from '../lib/format.ts';
 import { togglePanel, useLayout, useNarrow } from '../lib/layout.ts';
-import { activeRef, allSessions, dismissToast, machineById, openSession, sessionByRef, setPage, useStore, type Page } from '../lib/store.ts';
+import { activeRef, allSessions, archivedSessions, dismissToast, machineById, openSession, sessionByRef, setPage, useStore, type Page } from '../lib/store.ts';
 import { AgentMark, Logo } from './icons.tsx';
 import { useMenu } from './ui.tsx';
 
@@ -16,6 +16,7 @@ const RAIL: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { page: 'machines', label: 'Machines', icon: Monitor },
   { page: 'projects', label: 'Projects', icon: FolderKanban },
+  { page: 'archive', label: 'Archive', icon: Archive },
 ];
 
 /** The narrow icon bar on the left edge: pages, notifications and settings. */
@@ -27,6 +28,8 @@ export function ActivityBar() {
   const leftShown = useLayout((s) => (narrow ? s.overlay === 'left' : s.left.open));
   const menu = useMenu();
   const attention = allSessions(machines).filter(({ session }) => session.attention && session.status !== 'exited');
+  // The archive's size goes in the tooltip only: a badge on the icon bar means "needs you".
+  const archived = archivedSessions(machines).length;
   const version = local?.info?.appVersion;
   return (
     <nav className="rail" aria-label="Main">
@@ -37,7 +40,7 @@ export function ActivityBar() {
         const active = page === p;
         // On the Sessions page, its icon shows and hides the sessions panel (like VS Code).
         const toggles = p === 'sessions' && active;
-        const title = toggles ? `${leftShown ? 'Hide' : 'Show'} the sessions panel (Ctrl+Shift+B)` : label;
+        const title = toggles ? `${leftShown ? 'Hide' : 'Show'} the sessions panel (Ctrl+Shift+B)` : p === 'archive' && archived > 0 ? `${label} (${archived})` : label;
         return (
           <button
             key={p}

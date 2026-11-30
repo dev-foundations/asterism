@@ -23,8 +23,8 @@ never types for the agent.
 - **Workspace**: tabs and split panes (side by side or stacked, resizable and
   maximisable), with most of the window left to the terminals. A sessions panel on the
   left and a details panel on the right (session details, what needs you, recent
-  activity) can be resized or hidden. Also a dashboard with a preview, a machines table
-  and a projects view. Light and dark themes; System by default.
+  activity) can be resized or hidden. Also a dashboard with a preview, a machines table,
+  a projects view and the archive. Light and dark themes; System by default.
 - **Persistence**: sessions belong to the background service on their machine. Closing
   the window, losing Wi-Fi or a remote link drop never stops them. Reattaching shows the
   exact current screen and scrollback.
@@ -42,7 +42,7 @@ Build a release once, then install it on every PC:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.5.0-win-x64.zip
+npm run package          # -> release\Asterism-0.5.1-win-x64.zip
 ```
 
 On each Windows PC, unzip the release and run:
@@ -86,7 +86,7 @@ when `dist/web` or Edge is missing.
 | `test/integration/archive.test.ts` | A working session is archived only when the caller confirms (409 otherwise), then its program stops; idle and stopped sessions are archived at once; restore brings a session back stopped with its screen; restarting an archived session restores it; the same through the hub; archived sessions, temporary ones included, survive a service restart |
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten |
-| `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, Archived restores and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines |
+| `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, archived sessions only on the Archive page (after Projects in the icon bar), which restores them and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines |
 
 ## Layout
 

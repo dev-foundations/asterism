@@ -25,7 +25,7 @@ import {
 } from './lib/store.ts';
 import { forEachController, openControllerCount, retainControllers } from './lib/terminal.ts';
 import { leaves, refKey } from './lib/workspace.ts';
-import { DashboardPage, MachinesPage, ProjectsPage, SessionsPage, SettingsPage } from './pages/Pages.tsx';
+import { ArchivePage, DashboardPage, MachinesPage, ProjectsPage, SessionsPage, SettingsPage } from './pages/Pages.tsx';
 
 function runShortcut(action: ShortcutAction): void {
   switch (action) {
@@ -176,6 +176,7 @@ export function App() {
         {page === 'sessions' && <SessionsPage />}
         {page === 'machines' && <MachinesPage />}
         {page === 'projects' && <ProjectsPage />}
+        {page === 'archive' && <ArchivePage />}
         {page === 'settings' && <SettingsPage />}
       </main>
       <StatusBar />

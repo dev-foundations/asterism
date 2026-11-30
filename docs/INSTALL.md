@@ -60,7 +60,7 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.5.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.5.1-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -122,12 +122,13 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
 - **Stop / Restart / Archive / Delete** from the buttons on a session's row in the
   sessions panel (shown on hover and on the active session), the pane menu (`…`), the
   details panel or a right-click in the lists.
-  - **Archive** puts a session away: its program stops, and it moves to *Archived* at the
-    bottom of the sessions panel. It asks first only when the session is *Working*;
-    otherwise the notice offers **Undo**. From *Archived*, **Restore** brings it back to
-    the list, stopped (with its screen while the service keeps running), or delete it;
-    **Delete all…** empties the archive. The panel's `⋯` menu archives every stopped
-    session at once.
+  - **Archive** puts a session away: its program stops, and it leaves the sessions panel
+    for the **Archive** page (the icon after Projects on the left edge). It asks first
+    only when the session is *Working*; otherwise the notice offers **Undo**. On the
+    Archive page, **Restore** brings a session back to the list, stopped (with its screen
+    while the service keeps running), the trash button deletes it, and **Delete all…**
+    empties the archive. The sessions panel's `⋯` menu archives every stopped session at
+    once.
   - **Delete** removes a session and its screen for good, and always asks. `Delete` on a
     session in the panel does the same.
   - A machine still on Asterism 0.4 or older cannot archive until it is updated; Delete

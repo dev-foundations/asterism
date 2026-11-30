@@ -1,28 +1,53 @@
-import { Boxes, ExternalLink, Folder, FolderKanban, Keyboard, Monitor, MousePointerClick, Network, Plus, RotateCw, Search, Settings2, Square, SquareTerminal, Sun } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  Boxes,
+  Ellipsis,
+  ExternalLink,
+  Folder,
+  FolderKanban,
+  Keyboard,
+  Monitor,
+  MousePointerClick,
+  Network,
+  Plus,
+  RotateCw,
+  Search,
+  Settings2,
+  Square,
+  SquareTerminal,
+  Sun,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { LocalMachineDetails, MachineView, SessionInfo } from '../../shared/protocol.ts';
 import { AgentMark, OsGlyph, WindowsGlyph } from '../components/icons.tsx';
-import { SessionList } from '../components/Lists.tsx';
+import { SessionList, textMatch } from '../components/Lists.tsx';
 import { DetailsPanel, SessionTree, SessionTreeActions, SidePanel } from '../components/Panels.tsx';
+import { sessionMenuItems } from '../components/sessionMenu.tsx';
 import { TerminalView } from '../components/TerminalView.tsx';
 import { Workspace } from '../components/Workspace.tsx';
-import { Empty, MachinePill, SessionPill, Toggle } from '../components/ui.tsx';
+import { Empty, MachinePill, SessionPill, Toggle, useMenu, useNow } from '../components/ui.tsx';
 import { APP_NAME } from '../../shared/protocol.ts';
 import { api } from '../lib/api.ts';
 import { copyText, isDesktop } from '../lib/desktop.ts';
-import { exitLabel, folderName, shortPath, timeAgo } from '../lib/format.ts';
+import { MACHINE_LABEL, exitLabel, folderName, shortPath, timeAgo } from '../lib/format.ts';
 import { closePanel, fittedWidths, useLayout, useNarrow, useViewportWidth } from '../lib/layout.ts';
 import { DEFAULT_FONT } from '../lib/settings.ts';
 import { SHORTCUT_HELP } from '../lib/shortcuts.ts';
 import {
   allSessions,
+  archivedSessions,
   confirmAction,
+  deleteAllArchived,
+  deleteSession,
   errorToast,
   focusActivePaneSoon,
   machineById,
   openSession,
   projectOf,
   restartSession,
+  restoreSession,
   sessionByRef,
   showDialog,
   terminateSession,
@@ -31,6 +56,7 @@ import {
   useStore,
   visibleSessions,
 } from '../lib/store.ts';
+import { refKey } from '../lib/workspace.ts';
 
 // ------------------------------------------------------------------ dashboard
 
@@ -407,6 +433,133 @@ export function ProjectsPage() {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ archive
+
+/** Archived sessions, the most recently archived first: restore them, or delete them for good. */
+export function ArchivePage() {
+  const machines = useStore((s) => s.machines);
+  const [q, setQ] = useState('');
+  const menu = useMenu();
+  useNow(60_000);
+  const all = archivedSessions(machines);
+  const list = all.filter(({ machine, session }) => textMatch(q, session, machine));
+  const reachable = all.some(({ machine }) => machine.status === 'online');
+  const multiMachine = machines.length > 1;
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Archive</h1>
+          <p className="page-subtitle">Archived sessions are stopped and out of your lists. Restore brings one back, stopped; Delete removes it for good.</p>
+        </div>
+        {all.length > 0 && (
+          <div className="actions">
+            <button className="btn danger" disabled={!reachable} title={reachable ? undefined : 'Their machines cannot be reached now'} onClick={deleteAllArchived}>
+              <Trash2 size={15} /> Delete all…
+            </button>
+          </div>
+        )}
+      </div>
+      {all.length === 0 ? (
+        <Empty icon={<Archive size={26} />} title="Nothing archived">
+          <div className="muted">Archive a session from the Sessions panel or its menu. It stops, and waits here until you restore or delete it.</div>
+        </Empty>
+      ) : (
+        <div className="panel">
+          <div className="panel-header">
+            <span className="panel-title">{all.length === 1 ? '1 archived session' : `${all.length} archived sessions`}</span>
+            <span className="grow" />
+            <div className="input-with-icon" style={{ width: 260 }}>
+              <Search size={15} />
+              <input
+                className="input"
+                placeholder="Search the archive…"
+                aria-label="Search the archive"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && q) {
+                    e.stopPropagation();
+                    setQ('');
+                  }
+                }}
+              />
+            </div>
+          </div>
+          {/* Fixed columns: a long name or folder is cut with an ellipsis instead of pushing the buttons out. */}
+          <table className="table static" style={{ tableLayout: 'fixed' }}>
+            <thead>
+              <tr>
+                <th>Session</th>
+                <th style={{ width: '22%' }}>Project</th>
+                {multiMachine && <th style={{ width: '14%' }}>Machine</th>}
+                <th style={{ width: 120 }}>Archived</th>
+                <th style={{ width: 184 }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map(({ machine, session }) => {
+                const ref = { machineId: machine.id, sessionId: session.id };
+                const online = machine.status === 'online';
+                const offline = online ? undefined : `${machine.name} is ${MACHINE_LABEL[machine.status].toLowerCase()}`;
+                return (
+                  <tr key={refKey(ref)} data-session={session.id} onContextMenu={(e) => menu.open(e, sessionMenuItems(ref, session, machine))}>
+                    <td>
+                      <div className="row" style={{ gap: 10 }}>
+                        <span title={session.agentName} style={{ display: 'inline-flex', flex: 'none' }}>
+                          <AgentMark agentId={session.agentId} kind={session.agentKind} size={20} />
+                        </span>
+                        <div className="grow">
+                          <div className="ellipsis" title={session.name}>
+                            <strong>{session.name}</strong>
+                          </div>
+                          <div className="faint mono ellipsis" title={session.cwd}>
+                            {shortPath(session.cwd)}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <div className="ellipsis" title={projectOf(session)}>
+                        {projectOf(session)}
+                      </div>
+                    </td>
+                    {multiMachine && (
+                      <td>
+                        <div className="ellipsis" title={machine.name}>
+                          {machine.name}
+                        </div>
+                      </td>
+                    )}
+                    <td className="ellipsis" title={session.archivedAt ? new Date(session.archivedAt).toLocaleString() : undefined}>
+                      {timeAgo(session.archivedAt)}
+                    </td>
+                    <td>
+                      <div className="row" style={{ gap: 4 }}>
+                        <button className="btn small" aria-label={`Restore ${session.name}`} title={offline ?? 'Back to the Sessions list, stopped'} disabled={!online} onClick={() => void restoreSession(ref)}>
+                          <ArchiveRestore size={14} /> Restore
+                        </button>
+                        <button className="icon-btn small danger" aria-label={`Delete ${session.name}`} title={offline ?? 'Delete…'} disabled={!online} onClick={() => deleteSession(ref)}>
+                          <Trash2 size={15} />
+                        </button>
+                        <button className="icon-btn small" aria-label={`More for ${session.name}`} title="More" onClick={(e) => menu.open(e, sessionMenuItems(ref, session, machine), true)}>
+                          <Ellipsis size={15} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {list.length === 0 && <div className="empty faint">No archived sessions match.</div>}
+        </div>
+      )}
+      {menu.element}
     </div>
   );
 }

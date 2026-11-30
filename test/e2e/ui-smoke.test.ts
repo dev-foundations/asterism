@@ -244,7 +244,7 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     await p.close();
   });
 
-  test('archive asks only for a working session, delete always asks, and Archived restores and cleans up', async () => {
+  test('archive asks only for a working session, delete always asks, and the Archive page restores and cleans up', async () => {
     const left = '[data-testid="panel-left"]';
     const rowOf = (id: string) => `${left} .tree-row[data-session="${id}"]`;
     const info = (id: string) => ctx.daemon.sessions.find(id)?.info;
@@ -314,21 +314,44 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     await eventually(() => !info(busyTwo.id), 15_000, 'working session deleted');
     viewer2.close();
 
-    // Archived (closed at first): Restore brings the session back, stopped.
-    await page.click(`${left} .tree-archived .tree-group-toggle`);
-    await page.click(`${rowOf(busyOne.id)} button[aria-label="Restore busy-one"]`);
+    // Archived sessions have a page of their own, right after Projects in the icon bar; the
+    // sessions panel shows none of them, grouped by machine or by project.
+    const rail = await page.$$eval('nav.rail [data-testid^="nav-"]', (els) => els.map((e) => e.getAttribute('data-testid')));
+    expect(rail).toEqual(['nav-sessions', 'nav-dashboard', 'nav-machines', 'nav-projects', 'nav-archive', 'nav-settings']);
+    expect(await page.getAttribute('[data-testid="nav-archive"]', 'title')).toBe('Archive (1)');
+    for (const grouping of ['Projects', 'Machines']) {
+      await page.click(`${left} .tree-grouping button:has-text("${grouping}")`);
+      await page.waitForSelector(`${left} .tree-grouping button[aria-checked="true"]:has-text("${grouping}")`);
+      expect(await page.locator(rowOf(busyOne.id)).count()).toBe(0);
+      expect(await page.locator(`${left} .tree-group-header .name >> text="Archived"`).count()).toBe(0);
+    }
+
+    // The Archive page: Restore brings the session back to the panel, stopped.
+    const archiveRow = (id: string) => `.page tr[data-session="${id}"]`;
+    await page.click('[data-testid="nav-archive"]');
+    await page.waitForSelector('.page-title >> text=Archive');
+    await page.click(`${archiveRow(busyOne.id)} button[aria-label="Restore busy-one"]`);
     await eventually(() => info(busyOne.id)?.archivedAt === undefined, 10_000, 'restored');
-    await page.waitForSelector(`${left} .tree-row:not(.archived)[data-session="${busyOne.id}"] .dot.exited`);
+    await page.waitForSelector('.page >> text=Nothing archived');
+    expect(await page.getAttribute('[data-testid="nav-archive"]', 'title')).toBe('Archive');
+    // From another page, the Sessions icon goes back to the workspace (on Sessions it hides the panel).
+    await page.click('[data-testid="nav-sessions"]');
+    await page.waitForSelector(`${rowOf(busyOne.id)} .dot.exited`);
 
     // Clean-up in two clicks: archive every stopped session, then delete all archived ones.
     await page.click(`${left} button[aria-label="Panel options"]`);
     await page.click('.menu button:has-text("Archive stopped sessions (1)")');
     await eventually(() => info(busyOne.id)?.archivedAt, 10_000, 'stopped sessions archived');
-    await page.click(`${left} .tree-archived button:has-text("Delete all")`);
+    await page.waitForSelector(rowOf(busyOne.id), { state: 'detached' });
+    await page.click('[data-testid="nav-archive"]');
+    await page.click('.page-header button:has-text("Delete all")');
     await page.waitForSelector('.modal h2 >> text=Delete 1 archived session?');
     await page.click('.modal-footer button.danger');
     await eventually(() => !info(busyOne.id), 10_000, 'archived sessions deleted');
-    await page.waitForSelector(`${left} .tree-archived`, { state: 'detached' });
+    await page.waitForSelector('.page >> text=Nothing archived');
+    // Back on Sessions, with the panel open and grouped by machine, as the next tests expect.
+    await page.click('[data-testid="nav-sessions"]');
+    await page.waitForSelector(`${left} .tree-grouping button[aria-checked="true"]:has-text("Machines")`);
   });
 
   test('projects: the panel groups by project, a project starts sessions in it, and New session and Move offer existing projects', async () => {
