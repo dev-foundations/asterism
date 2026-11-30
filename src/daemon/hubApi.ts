@@ -8,6 +8,7 @@ import {
   DEFAULT_PORT,
   encodePairingCode,
   type AddMachineRequest,
+  type ArchiveSessionRequest,
   type CreateSessionRequest,
   type HubEvent,
   type LocalMachineDetails,
@@ -95,6 +96,13 @@ export function createHubApi(deps: HubApiDeps) {
     )
     .add('POST', '/api/machines/:mid/sessions/:sid/terminate', ({ params }) =>
       hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/terminate`),
+    )
+    .add('POST', '/api/machines/:mid/sessions/:sid/archive', async ({ req, params }) => {
+      const body = await readJsonBody<ArchiveSessionRequest>(req);
+      return hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/archive`, { force: body.force === true });
+    })
+    .add('POST', '/api/machines/:mid/sessions/:sid/restore', ({ params }) =>
+      hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/restore`),
     )
     .add('DELETE', '/api/machines/:mid/sessions/:sid', async ({ params }) => {
       await hub.link(params.mid!).request('DELETE', `/sessions/${encodeURIComponent(params.sid!)}`);

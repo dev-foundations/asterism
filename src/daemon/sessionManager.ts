@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CreateSessionRequest, SessionInfo, UpdateSessionRequest } from '../shared/protocol.ts';
+import { isWorking, type CreateSessionRequest, type SessionInfo, type UpdateSessionRequest } from '../shared/protocol.ts';
 import type { AgentRegistry } from './agents.ts';
 import { readJson, writeJsonAtomic } from './config.ts';
 import type { EnvProvider } from './env.ts';
@@ -150,7 +150,33 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     if (!fs.existsSync(s.meta.cwd)) throw new HttpError(422, `Working directory no longer exists: ${s.meta.cwd}`, 'bad-cwd');
     const env = { ...(await this.opts.env.get()), ...(profile.env ?? {}) };
     const launch = this.opts.agents.launchFor(profile, s.meta.args, env);
+    // Relaunching brings an archived session back (a hub before 0.5 shows it as a stopped one).
+    s.setArchived(false);
     s.restart(launch, env);
+    this.schedulePersist();
+    return s.info;
+  }
+
+  /**
+   * Put a session away: it leaves the lists and its program is stopped, as with Stop. A session
+   * that is working right now is archived only when the caller confirmed it (`force`). The
+   * answer does not wait for the program to close; its exit arrives as a session event.
+   */
+  archive(id: string, force: boolean): SessionInfo {
+    const s = this.get(id);
+    if (!force && isWorking(s.info)) throw new HttpError(409, `${s.meta.name} is working`, 'session-working');
+    s.setArchived(true);
+    if (s.running) {
+      void s.terminate('Stopped when it was archived').catch((err: unknown) => this.opts.log.warn('archived session did not stop', { id, error: String(err) }));
+    }
+    this.schedulePersist();
+    return s.info;
+  }
+
+  /** Back to the lists, stopped; Restart launches the program again. */
+  restore(id: string): SessionInfo {
+    const s = this.get(id);
+    s.setArchived(false);
     this.schedulePersist();
     return s.info;
   }
@@ -196,6 +222,8 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
       this.schedulePersist();
     });
     session.on('abandoned', () => {
+      // An archived temporary session is being kept on purpose (its viewers left because it was archived).
+      if (session.meta.archivedAt !== undefined) return;
       this.opts.log.info('ephemeral session has no viewers; removing', { id: session.meta.id });
       void this.remove(session.meta.id).catch(() => undefined);
     });
@@ -210,8 +238,9 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   }
 
   private persistNow(shuttingDown: boolean): void {
+    // Archived sessions are kept even if they were temporary: archiving means "keep this".
     const data: PersistedSession[] = [...this.sessions.values()]
-      .filter((s) => s.meta.persistent)
+      .filter((s) => s.meta.persistent || s.meta.archivedAt !== undefined)
       .map((s) => ({
         meta: s.meta,
         cols: s.cols,

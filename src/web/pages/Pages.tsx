@@ -21,6 +21,7 @@ import {
   focusActivePaneSoon,
   machineById,
   openSession,
+  projectOf,
   restartSession,
   sessionByRef,
   showDialog,
@@ -28,6 +29,7 @@ import {
   toast,
   updateSettings,
   useStore,
+  visibleSessions,
 } from '../lib/store.ts';
 
 // ------------------------------------------------------------------ dashboard
@@ -272,7 +274,9 @@ export function MachinesPage() {
 }
 
 function MachineRow({ machine }: { machine: MachineView }) {
-  const running = machine.sessions.filter((s) => s.status !== 'exited').length;
+  const sessions = visibleSessions(machine);
+  const archived = machine.sessions.length - sessions.length;
+  const running = sessions.filter((s) => s.status !== 'exited').length;
   const agents = machine.info?.agents.filter((a) => a.kind === 'agent' && a.available) ?? [];
   const ts = machine.isLocal ? machine.info?.tailscale?.ipv4 : machine.host;
   return (
@@ -313,8 +317,8 @@ function MachineRow({ machine }: { machine: MachineView }) {
         </div>
       </td>
       <td>
-        <span className="count-badge" title={`${running} running`}>
-          {machine.sessions.length}
+        <span className="count-badge" title={`${running} running${archived ? ` · ${archived} archived` : ''}`}>
+          {sessions.length}
         </span>
       </td>
       <td onClick={(e) => e.stopPropagation()}>
@@ -344,7 +348,7 @@ export function ProjectsPage() {
   const projects = useMemo(() => {
     const map = new Map<string, { machine: MachineView; session: SessionInfo }[]>();
     for (const it of allSessions(machines)) {
-      const key = it.session.group || folderName(it.session.cwd);
+      const key = projectOf(it.session);
       map.set(key, [...(map.get(key) ?? []), it]);
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
@@ -354,7 +358,7 @@ export function ProjectsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Projects</h1>
-          <p className="page-subtitle">Sessions grouped by project (their working folder, or the project you set when renaming).</p>
+          <p className="page-subtitle">Sessions grouped by project: the one chosen when they were started or moved, or else their folder's name.</p>
         </div>
       </div>
       {projects.length === 0 && (
@@ -394,7 +398,7 @@ export function ProjectsPage() {
                 <button
                   className="btn small ghost"
                   style={{ justifySelf: 'start' }}
-                  onClick={() => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: latest.session.group || undefined, target: { kind: 'tab' } })}
+                  onClick={() => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: name, target: { kind: 'tab' } })}
                 >
                   <Plus size={14} /> New session in this project
                 </button>

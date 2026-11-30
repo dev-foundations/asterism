@@ -42,6 +42,12 @@ export interface OsInfo {
   name: string;
 }
 
+/**
+ * What a host can do beyond protocol 1, so a hub can manage machines on older versions:
+ * `archive` = POST sessions/:id/archive and /restore (0.5.0 and later).
+ */
+export type HostFeature = 'archive';
+
 export interface HostInfo {
   app: typeof APP_ID;
   protocolVersion: number;
@@ -54,6 +60,8 @@ export interface HostInfo {
   agents: AgentInfo[];
   tailscale: TailscaleSelf | null;
   startedAt: number;
+  /** Missing on hosts before 0.5.0. */
+  features?: HostFeature[];
 }
 
 // ---------------------------------------------------------------- sessions
@@ -88,6 +96,21 @@ export interface SessionInfo {
   exitedAt?: number;
   lastOutputAt?: number;
   lastInputAt?: number;
+  /** Set while the session is archived: out of the lists, its program stopped, kept until deleted. */
+  archivedAt?: number;
+}
+
+/**
+ * The session is doing something right now: starting, or printing output that is not the echo
+ * of a keystroke (the "Working" state). Archiving such a session needs a confirmation.
+ */
+export function isWorking(s: Pick<SessionInfo, 'status' | 'activity'>): boolean {
+  return s.status === 'starting' || (s.status === 'running' && s.activity === 'busy');
+}
+
+export interface ArchiveSessionRequest {
+  /** Archive (and stop) it even if it is working; without this a working session gets 409 session-working. */
+  force?: boolean;
 }
 
 export interface CreateSessionRequest {

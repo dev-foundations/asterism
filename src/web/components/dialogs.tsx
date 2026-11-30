@@ -1,4 +1,4 @@
-import { ArrowUp, Check, ChevronRight, Copy, FolderOpen, Home, KeyRound, Loader2, Monitor, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
+import { ArrowUp, Check, ChevronRight, Copy, FolderInput, FolderOpen, Home, KeyRound, Loader2, Monitor, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   DEFAULT_PORT,
@@ -17,8 +17,11 @@ import {
   closeDialog,
   createSession,
   errorToast,
+  folderProject,
   machineById,
   newSessionPrefs,
+  projectFolder,
+  projectNames,
   reconnectMachine,
   recentFolders,
   removeMachine,
@@ -80,7 +83,11 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
   const home = machine?.info?.homeDir;
   const [cwd, setCwd] = useState(dialog.cwd ?? recentFolders(machineId)[0] ?? home ?? '');
   const [name, setName] = useState('');
-  const [group, setGroup] = useState(dialog.group ?? '');
+  // The project follows the folder (the project of that folder's newest session, else a new
+  // one named after it) until it is chosen: then the folder follows the project instead.
+  const projects = useMemo(() => projectNames(machines), [machines]);
+  const [group, setGroup] = useState(() => dialog.group ?? folderProject(cwd, machineId) ?? '');
+  const groupChosen = useRef(dialog.group !== undefined);
   const [args, setArgs] = useState('');
   const [persistent, setPersistent] = useState(true);
   const [background, setBackground] = useState(false);
@@ -89,14 +96,30 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
-  // Another machine: its most recent folder (or home), and an agent that exists there.
+  // Another machine: the chosen project's folder there, else its most recent folder (or home),
+  // and an agent that exists there.
   const shownFor = useRef(machineId);
   useEffect(() => {
     if (shownFor.current === machineId) return;
     shownFor.current = machineId;
     setBrowsing(false);
-    setCwd(recentFolders(machineId)[0] ?? machineById(machineId)?.info?.homeDir ?? '');
-  }, [machineId]);
+    const projectDir = groupChosen.current && group ? projectFolder(group, machineId) : undefined;
+    setCwd(projectDir ?? recentFolders(machineId)[0] ?? machineById(machineId)?.info?.homeDir ?? '');
+  }, [machineId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!groupChosen.current) setGroup(folderProject(cwd, machineId) ?? '');
+  }, [cwd, machineId]);
+  // Only a project picked from the list brings its folder: a name being typed passes through
+  // other names ("docs" on the way to "docs-site") and must leave the folder alone.
+  const chooseProject = (value: string, picked: boolean) => {
+    groupChosen.current = true;
+    setGroup(value);
+    const dir = picked && value ? projectFolder(value, machineId) : undefined;
+    if (dir) {
+      setCwd(dir);
+      setBrowsing(false);
+    }
+  };
   // The machine's agents may arrive after the dialog opened.
   useEffect(() => {
     if (agentId === dialog.agentId || agents.length === 0 || agents.some((a) => a.id === agentId && a.available)) return;
@@ -115,7 +138,6 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
   // What "Advanced options" hides that differs from the defaults, so a closed section never surprises.
   const summary = [
     name.trim() && `name “${name.trim()}”`,
-    group.trim() && `project ${group.trim()}`,
     args.trim() && 'extra arguments',
     !persistent && 'temporary',
     background && 'in the background',
@@ -237,6 +259,11 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
           </>
         )}
 
+        <label className="form-label" htmlFor="ns-project">
+          Project
+        </label>
+        <ProjectField id="ns-project" value={group} folder={cwd ? folderName(cwd) : ''} projects={projects} onChange={chooseProject} />
+
         <label className="form-label" htmlFor="ns-folder">
           Folder
         </label>
@@ -290,10 +317,6 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
               Name
             </label>
             <input id="ns-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={placeholder} maxLength={80} />
-            <label className="form-label" htmlFor="ns-project">
-              Project
-            </label>
-            <input id="ns-project" className="input" value={group} onChange={(e) => setGroup(e.target.value)} placeholder={cwd ? `${folderName(cwd)} (the folder)` : 'The folder name'} maxLength={80} />
             <label className="form-label" htmlFor="ns-args">
               Arguments
             </label>
@@ -326,6 +349,81 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
         <button type="submit" hidden />
       </form>
     </Modal>
+  );
+}
+
+const OTHER_NAME = '\u0001other';
+
+/**
+ * A session's project: one of the existing projects, a new one named after the folder (the
+ * value ''), or a new name typed in. With no projects yet it is just a text field.
+ */
+function ProjectField({
+  id,
+  value,
+  folder,
+  projects,
+  onChange,
+  autoFocus,
+}: {
+  id: string;
+  value: string;
+  folder: string;
+  projects: string[];
+  /** `picked`: chosen from the list (not typed). */
+  onChange: (value: string, picked: boolean) => void;
+  autoFocus?: boolean;
+}) {
+  // The folder's name is offered as a new project only while no project has that name.
+  const folderTaken = !!folder && projects.includes(folder);
+  const current = value === '' && folderTaken ? folder : value;
+  const [typing, setTyping] = useState(() => current !== '' && !projects.includes(current));
+  if (projects.length === 0) {
+    return (
+      <input
+        id={id}
+        className="input"
+        value={value}
+        onChange={(e) => onChange(e.target.value, false)}
+        placeholder={folder ? `${folder} (the folder's name)` : "The folder's name"}
+        maxLength={80}
+        autoFocus={autoFocus}
+      />
+    );
+  }
+  return (
+    <div className="form-field">
+      <select
+        id={id}
+        className="select"
+        autoFocus={autoFocus}
+        value={typing ? OTHER_NAME : current}
+        onChange={(e) => {
+          const next = e.target.value;
+          setTyping(next === OTHER_NAME);
+          onChange(next === OTHER_NAME ? '' : next, next !== OTHER_NAME);
+        }}
+      >
+        {!folderTaken && <option value="">{folder ? `${folder} (new project)` : 'New project, named after the folder'}</option>}
+        {projects.map((p) => (
+          <option key={p} value={p}>
+            {p}
+          </option>
+        ))}
+        <option value={OTHER_NAME}>New project with another name…</option>
+      </select>
+      {typing && (
+        <input
+          className="input"
+          aria-label="New project name"
+          value={value}
+          onChange={(e) => onChange(e.target.value, false)}
+          placeholder={folder ? `Project name (empty: ${folder})` : 'Project name'}
+          maxLength={80}
+          autoFocus
+        />
+      )}
+    </div>
   );
 }
 
@@ -721,8 +819,12 @@ function MachineDialog({ machineId }: { machineId: string }) {
 
 // ------------------------------------------------------------------ rename & confirm
 
+/** Rename a session or move it to another project ("Move to project…" opens it on the project). */
 function RenameDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'rename' }> }) {
   const session = sessionByRef(dialog.ref);
+  const machines = useStore((s) => s.machines);
+  const projects = useMemo(() => projectNames(machines), [machines]);
+  const moving = dialog.focus === 'project';
   const [name, setName] = useState(session?.name ?? '');
   const [group, setGroup] = useState(session?.group ?? '');
   const [busy, setBusy] = useState(false);
@@ -733,15 +835,16 @@ function RenameDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'rename' }> 
       await renameSession(dialog.ref, name.trim(), group.trim());
       closeDialog();
     } catch (err) {
-      errorToast('Could not rename the session', err);
+      errorToast(moving ? 'Could not move the session' : 'Could not rename the session', err);
     } finally {
       setBusy(false);
     }
   };
   return (
     <Modal
-      title="Rename session"
-      icon={<Pencil size={20} color="var(--accent-text)" />}
+      title={moving ? 'Move to project' : 'Rename session'}
+      subtitle={moving ? session?.name : undefined}
+      icon={moving ? <FolderInput size={20} color="var(--accent-text)" /> : <Pencil size={20} color="var(--accent-text)" />}
       onClose={closeDialog}
       size="narrow"
       footer={
@@ -751,7 +854,7 @@ function RenameDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'rename' }> 
             Cancel
           </button>
           <button className="btn primary" disabled={busy || !name.trim()} onClick={() => void save()}>
-            Save
+            {moving ? 'Move' : 'Save'}
           </button>
         </>
       }
@@ -763,12 +866,16 @@ function RenameDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'rename' }> 
         }}
       >
         <div className="field">
-          <span className="field-label">Name</span>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={80} />
+          <label className="field-label" htmlFor="rn-name">
+            Name
+          </label>
+          <input id="rn-name" className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus={!moving} maxLength={80} />
         </div>
         <div className="field">
-          <span className="field-label">Project</span>
-          <input className="input" value={group} onChange={(e) => setGroup(e.target.value)} maxLength={80} placeholder="Groups sessions on the dashboard" />
+          <label className="field-label" htmlFor="rn-project">
+            Project
+          </label>
+          <ProjectField id="rn-project" value={group} folder={session ? folderName(session.cwd) : ''} projects={projects} onChange={setGroup} autoFocus={moving} />
         </div>
         <button type="submit" hidden />
       </form>

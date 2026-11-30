@@ -46,8 +46,12 @@ UI's theme.
 
 ```
 create ──► starting ──► running ──(program exits / Stop)──► exited ──(Restart)──► running
+                           │                                  │  ▲
+                           │                         Archive  │  │ Restore (stays exited)
+                           │                                  ▼  │
+                           │                              archived ──(Restart)──► running
                            │                                  │
-                           └── viewers attach / detach ───────┴── Remove ──► gone
+                           └── viewers attach / detach ───────┴── Delete ──► gone
 ```
 
 - **Viewers.** Any number of viewers (WebSockets) can attach. On attach the service takes
@@ -69,6 +73,14 @@ create ──► starting ──► running ──(program exits / Stop)──�
 - **Stop** closes the pseudoconsole, like closing a terminal window: every program
   attached to the console gets CTRL_CLOSE. If the program is still there after 5 s, the
   process tree is killed.
+- **Archive** marks the record archived (`archivedAt`, kept in `sessions.json`, temporary
+  sessions included) and stops the program as Stop does, also from *running*. The host
+  refuses to archive a session that is working right now (starting, or output in the
+  last 2.5 s) unless the request says `force`, so the UI asks first even if what it
+  showed was out of date. Archived sessions stay in the host's list; the UI leaves them
+  out of every list and pane. **Restore** clears the mark (the session stays exited);
+  Restart also clears it, so a hub before 0.5 can bring one back. **Delete** removes the
+  record for good.
 - **Persistence boundary.** Sessions live as long as the service process on their
   machine. Closing the UI, network loss, sleep on the viewing PC or a hub restart
   elsewhere do not affect them. If the service stops, you sign out or the PC reboots,
@@ -81,8 +93,11 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
 
 - Host API (`/host/v1`, bearer `hostToken`): `GET info`, `GET|POST sessions`,
   `GET|PATCH|DELETE sessions/:id`, `POST sessions/:id/restart|terminate`,
-  `GET sessions/:id/transcript`, `GET fs?path=`. WebSockets: `events` (hello + session
-  changes) and `sessions/:id/attach?cols&rows`.
+  `POST sessions/:id/archive` (`{force}`; 409 `session-working` without it) and
+  `POST sessions/:id/restore`, `GET sessions/:id/transcript`, `GET fs?path=`.
+  WebSockets: `events` (hello + session changes) and `sessions/:id/attach?cols&rows`.
+  `info.features` lists what a host can do beyond protocol 1 (`archive` from 0.5.0), so
+  a hub can manage machines on older versions without a protocol bump.
 - Attach socket: JSON text frames for control (`attached`, `reset`, `resize`, `session`,
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
   for terminal bytes. After `attached` or `reset` the client resets its terminal to the

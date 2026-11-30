@@ -60,7 +60,7 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.4.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.5.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -94,12 +94,19 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
 ## Using it
 
 - **New session** (`+` in the tab bar or the sessions panel): pick the agent (Claude
-  Code, Codex CLI, PowerShell, Command Prompt or your own) and the folder (Browse lists
-  the remote machine's folders); the machine too when you have more than one. Enter
-  starts it. *Advanced options* holds the name, the project, extra arguments that go
-  straight to the CLI (for example `--continue` for Claude Code or `resume` for Codex),
-  whether it keeps running when you close the window, and starting it in the background.
-  The dialog remembers the last agent and machine.
+  Code, Codex CLI, PowerShell, Command Prompt or your own), the project and the folder
+  (Browse lists the remote machine's folders); the machine too when you have more than
+  one. The project list offers your existing projects: choosing one fills in its latest
+  folder on that machine, and a folder already used by a project selects that project.
+  Otherwise the session starts a new project named after its folder, or one you name.
+  Enter starts it. *Advanced options* holds the name, extra arguments that go straight
+  to the CLI (for example `--continue` for Claude Code or `resume` for Codex), whether
+  it keeps running when you close the window, and starting it in the background. The
+  dialog remembers the last agent and machine.
+- **Projects**: the switch at the top of the sessions panel groups it by **Machines** or
+  **Projects**. Each project's `+` starts a session in it (same machine and folder as its
+  latest session). **Move to project…** in a session's menu, or the pencil next to the
+  project in the details panel, moves a session to another project.
 - **Panels**: the sessions panel (left) lists every machine and its sessions, or every
   project; the details panel (right, the button at the end of the tab bar) shows the
   focused session, the sessions that need you and recent activity. Drag a panel's edge
@@ -112,8 +119,19 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
   for its session's actions. Closing a pane or tab never stops the session.
 - **Reconnect**: open the session again from the sessions panel or the dashboard. If
   the network drops, the view reconnects by itself and shows the exact current screen.
-- **Stop / Restart / Remove** from the pane menu (`…`), the details panel or a
-  right-click in the lists.
+- **Stop / Restart / Archive / Delete** from the buttons on a session's row in the
+  sessions panel (shown on hover and on the active session), the pane menu (`…`), the
+  details panel or a right-click in the lists.
+  - **Archive** puts a session away: its program stops, and it moves to *Archived* at the
+    bottom of the sessions panel. It asks first only when the session is *Working*;
+    otherwise the notice offers **Undo**. From *Archived*, **Restore** brings it back to
+    the list, stopped (with its screen while the service keeps running), or delete it;
+    **Delete all…** empties the archive. The panel's `⋯` menu archives every stopped
+    session at once.
+  - **Delete** removes a session and its screen for good, and always asks. `Delete` on a
+    session in the panel does the same.
+  - A machine still on Asterism 0.4 or older cannot archive until it is updated; Delete
+    works everywhere.
 - **Theme**: Settings → Theme: System (follows Windows), Light or Dark. The desktop
   window's title bar follows it.
 - **Copy and paste**: select and press Ctrl+C (or right-click) to copy; Ctrl+V or

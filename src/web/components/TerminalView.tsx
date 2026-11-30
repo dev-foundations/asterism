@@ -75,7 +75,7 @@ export function TerminalView({ sessionRef, onActivate }: { sessionRef: SessionRe
         <div className="pane-overlay">
           <div className="card">
             <strong>This session no longer exists</strong>
-            <div className="muted">It was removed from {machine?.name ?? 'its machine'}.</div>
+            <div className="muted">It was deleted from {machine?.name ?? 'its machine'}.</div>
           </div>
         </div>
       )}

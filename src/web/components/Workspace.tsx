@@ -1,4 +1,4 @@
-import { Columns2, Ellipsis, Folder, Maximize2, Minimize2, PanelLeft, PanelRight, Play, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react';
+import { Archive, Columns2, Ellipsis, Folder, Maximize2, Minimize2, PanelLeft, PanelRight, Play, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react';
 import { Fragment, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
 import { exitLabel, folderName, shortPath } from '../lib/format.ts';
@@ -6,13 +6,16 @@ import { togglePanel, useLayout, useNarrow } from '../lib/layout.ts';
 import {
   activateTab,
   allSessions,
+  archiveBlocker,
+  archiveSession,
+  canArchive,
   closeOtherTabs,
   closePane,
   closeTab,
+  deleteSession,
   focusPane,
   machineById,
   placeInPane,
-  removeSession,
   restartSession,
   sessionByRef,
   setSplitSizesIn,
@@ -297,8 +300,11 @@ function PaneView({ tab, pane, split }: { tab: Tab; pane: PaneLeaf; split: boole
           <button className="btn small" onClick={() => void restartSession(pane.ref!)} disabled={machine?.status !== 'online'}>
             <Play size={14} /> Restart
           </button>
-          <button className="btn small ghost" onClick={() => removeSession(pane.ref!)} disabled={machine?.status !== 'online'}>
-            <Trash2 size={14} /> Remove
+          <button className="btn small ghost" onClick={() => archiveSession(pane.ref!)} disabled={!canArchive(machine)} title={archiveBlocker(machine)}>
+            <Archive size={14} /> Archive
+          </button>
+          <button className="btn small ghost" onClick={() => deleteSession(pane.ref!)} disabled={machine?.status !== 'online'}>
+            <Trash2 size={14} /> Delete
           </button>
         </div>
       )}

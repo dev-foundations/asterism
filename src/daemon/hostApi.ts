@@ -10,11 +10,13 @@ import { WebSocket, WebSocketServer } from 'ws';
 import {
   APP_ID,
   PROTOCOL_VERSION,
+  type ArchiveSessionRequest,
   type AttachClientMessage,
   type CreateSessionRequest,
   type FsEntry,
   type FsListResponse,
   type HostEvent,
+  type HostFeature,
   type HostInfo,
   type OsInfo,
   type SessionInfo,
@@ -41,6 +43,7 @@ export interface HostApiDeps {
 
 const MAX_INPUT_CHARS = 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
+const FEATURES: HostFeature[] = ['archive'];
 
 export function windowsBuild(): number {
   const m = /^\d+\.\d+\.(\d+)/.exec(os.release());
@@ -96,6 +99,7 @@ export function createHostApi(deps: HostApiDeps) {
       agents,
       tailscale: cachedTailscaleSelf(),
       startedAt: deps.startedAt,
+      features: FEATURES,
     };
   }
 
@@ -125,6 +129,10 @@ export function createHostApi(deps: HostApiDeps) {
     .add('PATCH', '/host/v1/sessions/:id', async ({ req, params }) => sessions.update(params.id!, await readJsonBody<UpdateSessionRequest>(req)))
     .add('POST', '/host/v1/sessions/:id/restart', ({ params }) => sessions.restart(params.id!))
     .add('POST', '/host/v1/sessions/:id/terminate', ({ params }) => sessions.terminate(params.id!))
+    .add('POST', '/host/v1/sessions/:id/archive', async ({ req, params }) =>
+      sessions.archive(params.id!, (await readJsonBody<ArchiveSessionRequest>(req)).force === true),
+    )
+    .add('POST', '/host/v1/sessions/:id/restore', ({ params }) => sessions.restore(params.id!))
     .add('DELETE', '/host/v1/sessions/:id', async ({ params }) => {
       await sessions.remove(params.id!);
     })

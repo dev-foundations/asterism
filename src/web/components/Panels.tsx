@@ -1,5 +1,6 @@
 import {
-  Check,
+  Archive,
+  ArchiveRestore,
   ChevronRight,
   Copy,
   Download,
@@ -13,10 +14,11 @@ import {
   Plus,
   Search,
   Square,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
-import { MACHINE_LABEL, exitLabel, folderName, shortPath, timeAgo } from '../lib/format.ts';
+import { MACHINE_LABEL, exitLabel, shortPath, timeAgo } from '../lib/format.ts';
 import {
   MIN_WORKSPACE,
   PANEL_WIDTH,
@@ -33,24 +35,35 @@ import {
 import {
   activeRef,
   allSessions,
+  archiveBlocker,
+  archiveSession,
+  archiveStopped,
+  archivedSessions,
   copySessionPath,
+  deleteAllArchived,
+  deleteSession,
   exportTranscript,
   focusActivePaneSoon,
   machineById,
   openSession,
+  projectOf,
   restartSession,
+  restoreSession,
   sessionByRef,
   showDialog,
+  stoppedArchivable,
   terminateSession,
   useStore,
+  visibleSessions,
   type ActivityItem,
+  type SessionItem,
 } from '../lib/store.ts';
 import { beginLayoutDrag, endLayoutDrag } from '../lib/terminal.ts';
 import { leaves, refKey, sameRef, type SessionRef } from '../lib/workspace.ts';
 import { AgentMark, OsGlyph } from './icons.tsx';
 import { textMatch } from './Lists.tsx';
 import { sessionMenuItems } from './sessionMenu.tsx';
-import { SessionDot, SessionPill, useMenu, useNow } from './ui.tsx';
+import { SessionDot, SessionPill, useMenu, useNow, type MenuItem } from './ui.tsx';
 
 // ------------------------------------------------------------------ panel frame
 
@@ -193,7 +206,7 @@ function PanelResizer({ side, label }: { side: PanelSide; label: string }) {
 // ------------------------------------------------------------------ left: machines & sessions
 
 export function SessionTreeActions() {
-  const grouping = useLayout((s) => s.grouping);
+  const machines = useStore((s) => s.machines);
   const menu = useMenu();
   return (
     <>
@@ -203,20 +216,21 @@ export function SessionTreeActions() {
       <button
         className="icon-btn small"
         aria-label="Panel options"
-        title="Group by, add machine"
-        onClick={(e) =>
+        title="Clean up, add machine"
+        onClick={(e) => {
+          const stopped = stoppedArchivable(allSessions(machines)).length;
+          const archived = archivedSessions(machines).filter(({ machine }) => machine.status === 'online').length;
           menu.open(
             e,
             [
-              { section: 'Group by', label: '' },
-              { label: 'Machine', icon: grouping === 'machine' ? <Check size={15} /> : <span className="menu-icon-gap" />, onSelect: () => setGrouping('machine') },
-              { label: 'Project', icon: grouping === 'project' ? <Check size={15} /> : <span className="menu-icon-gap" />, onSelect: () => setGrouping('project') },
+              { label: `Archive stopped sessions (${stopped})`, icon: <Archive size={15} />, disabled: stopped === 0, onSelect: () => void archiveStopped(allSessions(machines)) },
+              { label: `Delete all archived (${archived})…`, icon: <Trash2 size={15} />, danger: true, disabled: archived === 0, onSelect: deleteAllArchived },
               { separator: true, label: '' },
               { label: 'Add machine…', icon: <Monitor size={15} />, onSelect: () => showDialog({ kind: 'add-machine' }) },
             ],
             true,
-          )
-        }
+          );
+        }}
       >
         <Ellipsis size={16} />
       </button>
@@ -225,7 +239,14 @@ export function SessionTreeActions() {
   );
 }
 
-type Item = { machine: MachineView; session: SessionInfo };
+/** The right-click menu of a machine or project heading. */
+function groupMenu(newSession: () => void, canCreate: boolean, items: SessionItem[], where: string): MenuItem[] {
+  const stopped = stoppedArchivable(items).length;
+  return [
+    { label: `New session ${where}`, icon: <Plus size={15} />, disabled: !canCreate, onSelect: newSession },
+    { label: `Archive stopped sessions (${stopped})`, icon: <Archive size={15} />, disabled: stopped === 0, onSelect: () => void archiveStopped(items) },
+  ];
+}
 
 /** Every machine with its sessions (or every project), filterable; a click opens the session. */
 export function SessionTree() {
@@ -234,8 +255,10 @@ export function SessionTree() {
   const current = useStore((s) => activeRef(s));
   const grouping = useLayout((s) => s.grouping);
   const [q, setQ] = useState('');
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  // Archived starts closed: it is the place to restore or clean up, not to work.
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ archived: true });
   const menu = useMenu();
+  useNow(60_000);
   const open = useMemo(() => new Set(tabs.flatMap((t) => leaves(t.root).flatMap((l) => (l.ref ? [refKey(l.ref)] : [])))), [tabs]);
   const multiMachine = machines.length > 1;
   const toggle = (key: string) => setCollapsed((c) => ({ ...c, [key]: !c[key] }));
@@ -245,35 +268,63 @@ export function SessionTree() {
     if (isNarrow()) closePanel('left');
   };
 
-  const row = ({ machine, session }: Item, withMachine: boolean) => {
+  // A row is the session's button plus Archive and Delete, which appear on hover, when the
+  // row has the keyboard (Delete key, or the context menu key) and on the active session.
+  const row = ({ machine, session }: SessionItem, withMachine: boolean) => {
     const ref = { machineId: machine.id, sessionId: session.id };
     const key = refKey(ref);
+    const online = machine.status === 'online';
+    const blocker = archiveBlocker(machine);
     return (
-      <button
+      <div
         key={key}
-        className={`tree-session ${open.has(key) ? 'open' : ''} ${sameRef(current, ref) ? 'active' : ''} ${session.status === 'exited' ? 'exited' : ''}`}
-        onClick={() => show(ref)}
+        className={`tree-row ${open.has(key) ? 'open' : ''} ${sameRef(current, ref) ? 'active' : ''} ${session.status === 'exited' ? 'exited' : ''}`}
+        data-session={session.id}
         onContextMenu={(e) => menu.open(e, sessionMenuItems(ref, session, machine))}
-        title={`${session.name}\n${session.cwd}${withMachine ? `\n${machine.name}` : ''}`}
       >
-        <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
-        <span className="label">{session.name}</span>
-        {withMachine && <span className="where">{machine.name}</span>}
-        <SessionDot session={session} machine={machine} />
-      </button>
+        <button
+          className="tree-session"
+          onClick={() => show(ref)}
+          onKeyDown={(e) => {
+            if (e.key === 'Delete' && online) {
+              e.preventDefault();
+              deleteSession(ref);
+            }
+          }}
+          title={`${session.name}\n${session.cwd}${withMachine ? `\n${machine.name}` : ''}`}
+        >
+          <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
+          <span className="label">{session.name}</span>
+          {withMachine && <span className="where">{machine.name}</span>}
+          <SessionDot session={session} machine={machine} />
+        </button>
+        <span className="row-actions">
+          <button className="icon-btn tiny" tabIndex={-1} aria-label={`Archive ${session.name}`} title={blocker ?? 'Archive'} disabled={!!blocker} onClick={() => archiveSession(ref)}>
+            <Archive size={14} />
+          </button>
+          <button className="icon-btn tiny danger" tabIndex={-1} aria-label={`Delete ${session.name}`} title="Delete…" disabled={!online} onClick={() => deleteSession(ref)}>
+            <Trash2 size={14} />
+          </button>
+        </span>
+      </div>
     );
   };
 
   let body: ReactNode;
   if (grouping === 'machine') {
     body = machines.map((machine) => {
-      const sessions = machine.sessions.filter((s) => textMatch(q, s, machine));
+      const sessions = visibleSessions(machine).filter((s) => textMatch(q, s, machine));
       if (q && sessions.length === 0 && !machine.name.toLowerCase().includes(q.toLowerCase())) return null;
       const key = `m:${machine.id}`;
       const isCollapsed = !!collapsed[key];
+      const online = machine.status === 'online';
+      const newSession = () => showDialog({ kind: 'new-session', machineId: machine.id, target: { kind: 'tab' } });
       return (
         <div className="tree-group" key={key}>
-          <div className="tree-group-header">
+          <div
+            className="tree-group-header"
+            onContextMenu={(e) => menu.open(e, groupMenu(newSession, online, visibleSessions(machine).map((session) => ({ machine, session })), `on ${machine.name}`))}
+          >
             <button className="tree-group-toggle" aria-expanded={!isCollapsed} onClick={() => toggle(key)} title={machine.error ?? `${machine.name} · ${MACHINE_LABEL[machine.status]}`}>
               <ChevronRight size={14} className="chev" />
               <OsGlyph platform={machine.info?.os.platform} size={13} />
@@ -282,13 +333,7 @@ export function SessionTree() {
               {machine.status !== 'online' && <span className={`status-text ${machine.status}`}>{MACHINE_LABEL[machine.status]}</span>}
               <span className={`dot ${machine.status}`} />
             </button>
-            <button
-              className="icon-btn tiny"
-              aria-label={`New session on ${machine.name}`}
-              title={`New session on ${machine.name}`}
-              disabled={machine.status !== 'online'}
-              onClick={() => showDialog({ kind: 'new-session', machineId: machine.id, target: { kind: 'tab' } })}
-            >
+            <button className="icon-btn tiny" aria-label={`New session on ${machine.name}`} title={`New session on ${machine.name}`} disabled={!online} onClick={newSession}>
               <Plus size={14} />
             </button>
           </div>
@@ -296,16 +341,16 @@ export function SessionTree() {
             (sessions.length > 0 ? (
               sessions.map((session) => row({ machine, session }, false))
             ) : (
-              <div className="tree-empty">{machine.status === 'online' ? 'No sessions' : (machine.error ?? MACHINE_LABEL[machine.status])}</div>
+              <div className="tree-empty">{online ? 'No sessions' : (machine.error ?? MACHINE_LABEL[machine.status])}</div>
             ))}
         </div>
       );
     });
   } else {
-    const groups = new Map<string, Item[]>();
+    const groups = new Map<string, SessionItem[]>();
     for (const it of allSessions(machines)) {
       if (!textMatch(q, it.session, it.machine)) continue;
-      const g = it.session.group || folderName(it.session.cwd);
+      const g = projectOf(it.session);
       groups.set(g, [...(groups.get(g) ?? []), it]);
     }
     body = [...groups.entries()]
@@ -314,24 +359,19 @@ export function SessionTree() {
         const key = `p:${name}`;
         const isCollapsed = !!collapsed[key];
         const latest = [...list].sort((a, b) => b.session.createdAt - a.session.createdAt)[0]!;
+        const online = latest.machine.status === 'online';
+        // The project's newest session gives the machine and folder; the project is the name itself.
+        const newSession = () => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: name, target: { kind: 'tab' } });
         return (
           <div className="tree-group" key={key}>
-            <div className="tree-group-header">
+            <div className="tree-group-header" onContextMenu={(e) => menu.open(e, groupMenu(newSession, online, list, `in ${name}`))}>
               <button className="tree-group-toggle" aria-expanded={!isCollapsed} onClick={() => toggle(key)} title={latest.session.cwd}>
                 <ChevronRight size={14} className="chev" />
                 <FolderClosed size={13} />
                 <span className="name">{name}</span>
                 <span className="tag">{list.length}</span>
               </button>
-              <button
-                className="icon-btn tiny"
-                aria-label={`New session in ${name}`}
-                title={`New session in ${name}`}
-                disabled={latest.machine.status !== 'online'}
-                onClick={() =>
-                  showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: latest.session.group || undefined, target: { kind: 'tab' } })
-                }
-              >
+              <button className="icon-btn tiny" aria-label={`New session in ${name}`} title={`New session in ${name}`} disabled={!online} onClick={newSession}>
                 <Plus size={14} />
               </button>
             </div>
@@ -340,6 +380,31 @@ export function SessionTree() {
         );
       });
   }
+
+  const archivedAll = archivedSessions(machines);
+  const archived = archivedAll.filter((it) => textMatch(q, it.session, it.machine));
+  const archivedOpen = !collapsed.archived;
+  const archivedRow = ({ machine, session }: SessionItem) => {
+    const ref = { machineId: machine.id, sessionId: session.id };
+    const online = machine.status === 'online';
+    const offline = online ? undefined : `${machine.name} is ${MACHINE_LABEL[machine.status].toLowerCase()}`;
+    return (
+      <div key={refKey(ref)} className="tree-row archived" data-session={session.id} onContextMenu={(e) => menu.open(e, sessionMenuItems(ref, session, machine))}>
+        <span className="tree-session" title={`${session.name}\n${session.cwd}\n${projectOf(session)} · ${machine.name} · archived ${timeAgo(session.archivedAt)}`}>
+          <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
+          <span className="label">{session.name}</span>
+        </span>
+        <span className="row-actions">
+          <button className="btn tiny ghost" aria-label={`Restore ${session.name}`} title={offline ?? 'Back to the list, stopped'} disabled={!online} onClick={() => void restoreSession(ref)}>
+            <ArchiveRestore size={13} /> Restore
+          </button>
+          <button className="icon-btn tiny danger" aria-label={`Delete ${session.name}`} title={offline ?? 'Delete…'} disabled={!online} onClick={() => deleteSession(ref)}>
+            <Trash2 size={14} />
+          </button>
+        </span>
+      </div>
+    );
+  };
 
   const total = allSessions(machines).length;
   return (
@@ -361,10 +426,40 @@ export function SessionTree() {
             }}
           />
         </div>
+        <div className="segmented small tree-grouping" role="radiogroup" aria-label="Group sessions by">
+          {(
+            [
+              ['machine', 'Machines'],
+              ['project', 'Projects'],
+            ] as const
+          ).map(([id, label]) => (
+            <button key={id} role="radio" aria-checked={grouping === id} className={grouping === id ? 'active' : ''} onClick={() => setGrouping(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="tree-body">
         {body}
         {total === 0 && grouping === 'project' && <div className="tree-empty">No sessions yet.</div>}
+        {archivedAll.length > 0 && (!q || archived.length > 0) && (
+          <div className="tree-group tree-archived">
+            <div className="tree-group-header">
+              <button className="tree-group-toggle" aria-expanded={archivedOpen} onClick={() => toggle('archived')} title="Archived sessions: stopped and out of the lists until you restore or delete them">
+                <ChevronRight size={14} className="chev" />
+                <Archive size={13} />
+                <span className="name">Archived</span>
+                <span className="tag">{archivedAll.length}</span>
+              </button>
+              {archivedOpen && (
+                <button className="btn tiny ghost danger" onClick={deleteAllArchived} disabled={!archivedAll.some(({ machine }) => machine.status === 'online')}>
+                  Delete all…
+                </button>
+              )}
+            </div>
+            {archivedOpen && archived.map(archivedRow)}
+          </div>
+        )}
       </div>
       {menu.element}
     </div>
@@ -440,6 +535,7 @@ function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef;
   const menu = useMenu();
   const online = machine?.status === 'online';
   const running = session.status !== 'exited';
+  const blocker = archiveBlocker(machine);
   return (
     <div className="session-card">
       <div className="session-card-head">
@@ -488,11 +584,17 @@ function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef;
         <dd>{session.clients === 1 ? '1 showing it' : `${session.clients} showing it`}</dd>
         <dt>On close</dt>
         <dd>{session.persistent ? 'Keeps running' : 'Ends when the last window showing it closes'}</dd>
+        <dt>Project</dt>
+        <dd className="with-action">
+          <span className="ellipsis" title={projectOf(session)}>
+            {projectOf(session)}
+          </span>
+          <button className="icon-btn tiny" aria-label="Move to project" title="Move to project…" disabled={!online} onClick={() => showDialog({ kind: 'rename', ref: sessionRef, focus: 'project' })}>
+            <Pencil size={13} />
+          </button>
+        </dd>
       </dl>
       <div className="session-card-actions">
-        <button className="btn small" disabled={!online} onClick={() => showDialog({ kind: 'rename', ref: sessionRef })}>
-          <Pencil size={13} /> Rename
-        </button>
         {running ? (
           <button className="btn small" disabled={!online} onClick={() => terminateSession(sessionRef)}>
             <Square size={13} /> Stop
@@ -502,6 +604,12 @@ function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef;
             <Play size={13} /> Restart
           </button>
         )}
+        <button className="btn small" disabled={!!blocker} title={blocker} onClick={() => archiveSession(sessionRef)}>
+          <Archive size={13} /> Archive
+        </button>
+        <button className="icon-btn small" aria-label="Rename" title="Rename…" disabled={!online} onClick={() => showDialog({ kind: 'rename', ref: sessionRef })}>
+          <Pencil size={15} />
+        </button>
         <button className="icon-btn small" aria-label="Export transcript" title="Export transcript" disabled={!online} onClick={() => void exportTranscript(sessionRef)}>
           <Download size={15} />
         </button>

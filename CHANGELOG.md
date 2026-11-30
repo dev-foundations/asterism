@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0 — 2026-11-30
+
+- **Archive sessions, restore them later.** Archive stops the program and moves the
+  session to *Archived* at the bottom of the sessions panel; **Restore** brings it back,
+  stopped. It asks first only when the session is *Working*; otherwise it is done at once
+  and the notice offers **Undo**, which also puts it back in its pane. The machine checks
+  again, so an agent that started working after the click still asks.
+- **Delete** (formerly Remove) is for good and always asks; it says so when it would stop
+  an agent that is working. **Delete all…** empties *Archived* with one question, and
+  **Archive stopped sessions** in the panel's `⋯` menu (or a group's right-click menu)
+  clears the sessions that ended with a restart in one click.
+- Archive and Delete are on every session row of the sessions panel (on hover and on the
+  active session), in the session menus, the pane banner of a stopped session and the
+  details panel. `Delete` on a session in the panel deletes it too, after asking.
+- **Projects up front.** A **Machines | Projects** switch at the top of the sessions panel.
+  Each project's `+` is always visible and starts a session in that project, in its
+  latest folder. New session has a **Project** list (no longer under Advanced options)
+  with your existing projects: choosing one fills in its folder, and a folder that
+  already belongs to a project selects it. **Move to project…** in the session menu and
+  in the details panel.
+- Archived sessions are kept on the machine that runs them (temporary ones too), so every
+  window and PC sees the same archive. A machine still on 0.4 or older cannot archive
+  until it is updated, and shows archived sessions as stopped ones; the protocol is
+  unchanged, so 0.5.0 and 0.4.0 PCs still manage each other.
+
 ## 0.4.0 — 2026-11-30
 
 - **More room for the terminals.** An icon bar replaces the navigation column and the

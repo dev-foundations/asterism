@@ -44,6 +44,8 @@ export interface SessionMeta {
   group: string;
   persistent: boolean;
   createdAt: number;
+  /** Set while archived (persisted with the record). */
+  archivedAt?: number;
 }
 
 export interface Size {
@@ -281,6 +283,7 @@ export class Session extends EventEmitter<SessionEvents> {
       exitedAt: this.exitedAt,
       lastOutputAt: this.lastOutputAt,
       lastInputAt: this.lastInputAt,
+      archivedAt: this.meta.archivedAt,
     };
   }
 
@@ -598,6 +601,12 @@ export class Session extends EventEmitter<SessionEvents> {
 
   regroup(group: string): void {
     this.meta.group = group;
+    this.emitChanged();
+  }
+
+  setArchived(archived: boolean): void {
+    if (archived === (this.meta.archivedAt !== undefined)) return;
+    this.meta.archivedAt = archived ? Date.now() : undefined;
     this.emitChanged();
   }
 

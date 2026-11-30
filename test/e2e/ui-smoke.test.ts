@@ -1,15 +1,16 @@
 // UI smoke test: the real built UI in headless Microsoft Edge, against a real daemon.
 // Creates a session from the New session dialog, types into the terminal, reloads the
 // page, and checks that the same session and screen come back. Also covers the side
-// panels (hide, resize, remembered), one resize per divider drag, the theme, and the
-// New session dialog once a second machine is added (last: it changes the machine list).
+// panels (hide, resize, remembered), one resize per divider drag, the theme, archiving and
+// deleting sessions, projects, and the New session dialog once a second machine is added
+// (last: it changes the machine list).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodePairingCode, type HubState, type MachineView } from '../../src/shared/protocol.ts';
-import { eventually, http, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, http, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
 const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some((p) => fs.existsSync(p));
@@ -241,6 +242,142 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     await p.waitForSelector('.app[data-ready="true"]');
     expect(await p.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
     await p.close();
+  });
+
+  test('archive asks only for a working session, delete always asks, and Archived restores and cleans up', async () => {
+    const left = '[data-testid="panel-left"]';
+    const rowOf = (id: string) => `${left} .tree-row[data-session="${id}"]`;
+    const info = (id: string) => ctx.daemon.sessions.find(id)?.info;
+    const busyOne = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, name: 'busy-one' });
+    const idleOne = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, name: 'idle-one' });
+    const viewer = await TermClient.direct(ctx.daemon, busyOne.id);
+    await viewer.waitFor('FIXTURE READY');
+    viewer.type('count\r');
+    // The states as the panel shows them: Working, and Idle once its start-up output is old.
+    await page.waitForSelector(`${rowOf(busyOne.id)} .dot.busy`);
+    await page.waitForSelector(`${rowOf(idleOne.id)} .dot.idle`, { timeout: 15_000 });
+
+    // Working: Archive asks first, and Cancel leaves the session as it was.
+    const clickRowButton = async (id: string, label: string) => {
+      await page.hover(`${rowOf(id)} .tree-session`);
+      await page.click(`${rowOf(id)} button[aria-label="${label}"]`);
+    };
+    await clickRowButton(busyOne.id, 'Archive busy-one');
+    await page.waitForSelector('.modal h2 >> text=Archive busy-one?');
+    await page.waitForSelector('.modal >> text=Fixture TUI is working');
+    await page.click('.modal-footer button:has-text("Cancel")');
+    await page.waitForSelector('.modal', { state: 'detached' });
+    expect(info(busyOne.id)?.archivedAt).toBeUndefined();
+
+    // Confirmed: archived, out of the list, and its program stopped.
+    await clickRowButton(busyOne.id, 'Archive busy-one');
+    await page.click('.modal-footer button:has-text("Stop and archive")');
+    await page.waitForSelector(rowOf(busyOne.id), { state: 'detached' });
+    await eventually(() => info(busyOne.id)?.status === 'exited', 15_000, 'archived session stopped');
+    expect(info(busyOne.id)?.archivedAt).toBeGreaterThan(0);
+    viewer.close();
+
+    // Not working: archived at once, no question; its pane empties, and Undo puts it back there.
+    await page.click(`${rowOf(idleOne.id)} .tree-session`);
+    await page.waitForSelector('.pane .pane-title >> text=idle-one');
+    // Opening it resizes it, and the program's redraw counts as work for 2.5 s. (Clicking Archive
+    // then would ask: the machine checks again, whatever the panel showed.)
+    await sleep(1_000);
+    await eventually(() => info(idleOne.id)?.activity === 'idle', 15_000, 'idle again after the resize');
+    await page.waitForSelector(`${rowOf(idleOne.id)} .dot.idle`);
+    await clickRowButton(idleOne.id, 'Archive idle-one');
+    await page.waitForSelector('.toast >> text=idle-one archived');
+    expect(await page.locator('.modal').count()).toBe(0);
+    await page.waitForSelector('.pane .pane-title >> text=idle-one', { state: 'detached' });
+    await eventually(() => info(idleOne.id)?.archivedAt, 10_000, 'idle session archived');
+    await page.click('.toast:has-text("idle-one archived") button:has-text("Undo")');
+    await eventually(() => info(idleOne.id)?.archivedAt === undefined, 10_000, 'archive undone');
+    await page.waitForSelector(`${rowOf(idleOne.id)} .dot.exited`);
+    await page.waitForSelector('.pane .pane-title >> text=idle-one');
+
+    // Delete always asks, since it cannot be undone.
+    await clickRowButton(idleOne.id, 'Delete idle-one');
+    await page.waitForSelector(".modal >> text=This can't be undone");
+    await page.click('.modal-footer button.danger');
+    await eventually(() => !info(idleOne.id), 10_000, 'session deleted');
+
+    // A working session: the question says that deleting stops it.
+    const busyTwo = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, name: 'busy-two' });
+    const viewer2 = await TermClient.direct(ctx.daemon, busyTwo.id);
+    await viewer2.waitFor('FIXTURE READY');
+    viewer2.type('count\r');
+    await page.waitForSelector(`${rowOf(busyTwo.id)} .dot.busy`);
+    await page.click(`${rowOf(busyTwo.id)} .tree-session`, { button: 'right' });
+    await page.click('.menu button:has-text("Delete…")');
+    await page.waitForSelector('.modal >> text=Deleting stops it now');
+    await page.click('.modal-footer button:has-text("Stop and delete")');
+    await eventually(() => !info(busyTwo.id), 15_000, 'working session deleted');
+    viewer2.close();
+
+    // Archived (closed at first): Restore brings the session back, stopped.
+    await page.click(`${left} .tree-archived .tree-group-toggle`);
+    await page.click(`${rowOf(busyOne.id)} button[aria-label="Restore busy-one"]`);
+    await eventually(() => info(busyOne.id)?.archivedAt === undefined, 10_000, 'restored');
+    await page.waitForSelector(`${left} .tree-row:not(.archived)[data-session="${busyOne.id}"] .dot.exited`);
+
+    // Clean-up in two clicks: archive every stopped session, then delete all archived ones.
+    await page.click(`${left} button[aria-label="Panel options"]`);
+    await page.click('.menu button:has-text("Archive stopped sessions (1)")');
+    await eventually(() => info(busyOne.id)?.archivedAt, 10_000, 'stopped sessions archived');
+    await page.click(`${left} .tree-archived button:has-text("Delete all")`);
+    await page.waitForSelector('.modal h2 >> text=Delete 1 archived session?');
+    await page.click('.modal-footer button.danger');
+    await eventually(() => !info(busyOne.id), 10_000, 'archived sessions deleted');
+    await page.waitForSelector(`${left} .tree-archived`, { state: 'detached' });
+  });
+
+  test('projects: the panel groups by project, a project starts sessions in it, and New session and Move offer existing projects', async () => {
+    const left = '[data-testid="panel-left"]';
+    const otherDir = path.join(ctx.home, 'other');
+    fs.mkdirSync(otherDir, { recursive: true });
+    const other = await createSession(ctx.daemon, { agentId: 'fixture', cwd: otherDir, name: 'other-one', group: 'other-project' });
+
+    // One click on the switch at the top of the panel.
+    await page.click(`${left} .tree-grouping button:has-text("Projects")`);
+    await page.waitForSelector(`${left} .tree-group-header >> text=smoke-project`);
+    await page.waitForSelector(`${left} .tree-group-header >> text=other-project`);
+
+    // A project's + is always visible and opens New session in that project and its folder.
+    const plus = page.locator(`${left} button[aria-label="New session in smoke-project"]`);
+    expect(await plus.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+    await plus.click();
+    await page.waitForSelector('#ns-project');
+    expect(await page.inputValue('#ns-project')).toBe('smoke-project');
+    expect(await page.inputValue('#ns-folder')).toBe(ctx.workDir);
+
+    // Choosing another existing project brings its folder along.
+    await page.selectOption('#ns-project', 'other-project');
+    expect(await page.inputValue('#ns-folder')).toBe(otherDir);
+    // A new project with its own name. Typing it leaves the folder alone, even while the name
+    // passes through an existing project's ("other-project" on the way to "other-project-2").
+    await page.selectOption('#ns-project', { label: 'New project with another name…' });
+    await page.fill('#ns-folder', ctx.workDir);
+    await page.locator('.modal input[aria-label="New project name"]').pressSequentially('other-project-2');
+    expect(await page.inputValue('#ns-folder')).toBe(ctx.workDir);
+    await page.click('[data-testid="start-session"]');
+    await page.waitForSelector('.modal', { state: 'detached' });
+    const created = await eventually(() => ctx.daemon.sessions.list().find((s) => s.group === 'other-project-2'), 15_000, 'session in the new project');
+    expect(created.cwd).toBe(ctx.workDir);
+    await page.waitForSelector(`${left} .tree-group-header .name >> text="other-project-2"`);
+
+    // Move to project, from the session's menu, offers the same list.
+    await page.click(`${left} .tree-row[data-session="${other.id}"] .tree-session`, { button: 'right' });
+    await page.click('.menu button:has-text("Move to project…")');
+    await page.waitForSelector('.modal h2 >> text=Move to project');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('rn-project');
+    await page.selectOption('#rn-project', 'smoke-project');
+    await page.click('.modal-footer button:has-text("Move")');
+    await eventually(() => ctx.daemon.sessions.find(other.id)?.info.group === 'smoke-project', 10_000, 'session moved');
+    await page.waitForSelector(`${left} .tree-group-header .name >> text="other-project"`, { state: 'detached' });
+
+    // Back to machines, and remove what this test started.
+    await page.click(`${left} .tree-grouping button:has-text("Machines")`);
+    for (const s of [other, created]) await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
   });
 
   test('with two machines, New session asks which one and remembers the choice', async () => {

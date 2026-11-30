@@ -16,9 +16,10 @@ never types for the agent.
   add it from **Add machine**, which lists your Tailscale devices running Asterism; Tailscale
   vouches for both ends, so there is no code to copy. A PC can be managed from several others. See online/offline status, latency, OS and which
   agents are installed.
-- **Sessions**: create (agent, machine, working folder, name), rename, group by
-  project, reconnect, stop, restart, remove. Claude Code, Codex CLI, PowerShell and
-  Command Prompt work out of the box; any other CLI can be added in `config.json`.
+- **Sessions**: create (agent, machine, project, working folder, name), rename, move to
+  another project, group by machine or project, reconnect, stop, restart, archive
+  (restore later) and delete. Claude Code, Codex CLI, PowerShell and Command Prompt work
+  out of the box; any other CLI can be added in `config.json`.
 - **Workspace**: tabs and split panes (side by side or stacked, resizable and
   maximisable), with most of the window left to the terminals. A sessions panel on the
   left and a details panel on the right (session details, what needs you, recent
@@ -41,7 +42,7 @@ Build a release once, then install it on every PC:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.4.0-win-x64.zip
+npm run package          # -> release\Asterism-0.5.0-win-x64.zip
 ```
 
 On each Windows PC, unzip the release and run:
@@ -82,9 +83,10 @@ when `dist/web` or Edge is missing.
 | `test/integration/simultaneous.test.ts` | Two viewers of one session see the same screen and can both type; the active viewer sets the size; six sessions run in parallel without crosstalk; every event subscriber is informed |
 | `test/integration/persistence.test.ts` | A program keeps running with no viewer and is reattached as the same process; PowerShell state survives a dropped connection; restored screen and scrollback are identical; the same through the hub; ephemeral sessions; session records survive a service restart |
 | `test/integration/remote.test.ts` | A hub adds a machine by name, getting its token from the machine when Tailscale vouches for the hub (refused otherwise); a machine joins a hub in one request; a hub adds a second daemon by pairing code (token auth), drives its sessions, survives link drops, shows it offline and back online, removes it; token rotation locks out the old token, closes sockets opened with it and keeps this PC online; tokens or hosts that cannot form a request are refused; wrong tokens, non-tailnet callers, cross-site pages, DNS rebinding and off-site sign-in redirects are refused; malformed requests and WebSocket upgrades get 400; sign-in sets an HttpOnly SameSite cookie |
+| `test/integration/archive.test.ts` | A working session is archived only when the caller confirms (409 otherwise), then its program stops; idle and stopped sessions are archived at once; restore brings a session back stopped with its screen; restarting an archived session restores it; the same through the hub; archived sessions, temporary ones included, survive a service restart |
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten |
-| `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen |
+| `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, Archived restores and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines |
 
 ## Layout
 

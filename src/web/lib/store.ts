@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import type { CreateSessionRequest, HubEvent, MachineView, SessionInfo } from '../../shared/protocol.ts';
-import { api, type HubConnection } from './api.ts';
+import { isWorking, type CreateSessionRequest, type HubEvent, type MachineView, type SessionInfo } from '../../shared/protocol.ts';
+import { ApiError, api, type HubConnection } from './api.ts';
 import { notify, setAttention, copyText } from './desktop.ts';
-import { MACHINE_LABEL, exitLabel } from './format.ts';
+import { MACHINE_LABEL, exitLabel, folderName } from './format.ts';
 import { clampFont, loadSettings, saveSettings, type Settings } from './settings.ts';
 import { existingController } from './terminal.ts';
 import {
@@ -59,7 +59,8 @@ export type Dialog =
   | { kind: 'new-session'; machineId?: string; agentId?: string; cwd?: string; group?: string; target?: NewSessionTarget }
   | { kind: 'add-machine' }
   | { kind: 'machine'; machineId: string }
-  | { kind: 'rename'; ref: SessionRef }
+  /** Name and project of a session; `focus: 'project'` is "Move to project…". */
+  | { kind: 'rename'; ref: SessionRef; focus?: 'project' }
   | { kind: 'confirm'; title: string; text: string; confirmLabel: string; danger?: boolean; onConfirm: () => Promise<void> | void };
 
 export interface AppState {
@@ -108,8 +109,72 @@ export function sessionByRef(ref: SessionRef | undefined, machines = get().machi
   return machineById(ref.machineId, machines)?.sessions.find((s) => s.id === ref.sessionId);
 }
 
-export function allSessions(machines: MachineView[]): { machine: MachineView; session: SessionInfo }[] {
-  return machines.flatMap((machine) => machine.sessions.map((session) => ({ machine, session })));
+export type SessionItem = { machine: MachineView; session: SessionInfo };
+
+export function isArchived(s: SessionInfo): boolean {
+  return s.archivedAt !== undefined;
+}
+
+/** A machine's sessions that are not archived: what every list, count and picker shows. */
+export function visibleSessions(machine: MachineView): SessionInfo[] {
+  return machine.sessions.filter((s) => !isArchived(s));
+}
+
+/** Every session that is not archived, with its machine. */
+export function allSessions(machines: MachineView[]): SessionItem[] {
+  return machines.flatMap((machine) => visibleSessions(machine).map((session) => ({ machine, session })));
+}
+
+/** Archived sessions, the most recently archived first. */
+export function archivedSessions(machines: MachineView[]): SessionItem[] {
+  return machines
+    .flatMap((machine) => machine.sessions.filter(isArchived).map((session) => ({ machine, session })))
+    .sort((a, b) => (b.session.archivedAt ?? 0) - (a.session.archivedAt ?? 0));
+}
+
+/** Archiving needs the machine online and on Asterism 0.5.0 or later. */
+export function canArchive(machine: MachineView | undefined): boolean {
+  return machine?.status === 'online' && !!machine.info?.features?.includes('archive');
+}
+
+/** Why Archive is unavailable on this machine, for its tooltip; undefined when it is available. */
+export function archiveBlocker(machine: MachineView | undefined): string | undefined {
+  if (!machine) return 'Its machine is not in the list';
+  if (machine.status !== 'online') return `${machine.name} is ${MACHINE_LABEL[machine.status].toLowerCase()}`;
+  if (!machine.info?.features?.includes('archive')) return `Update Asterism on ${machine.name} to archive its sessions`;
+  return undefined;
+}
+
+/** The project a session belongs to: the one set for it, or its folder's name. */
+export function projectOf(s: SessionInfo): string {
+  return s.group || folderName(s.cwd);
+}
+
+/** Existing project names (archived sessions count), the most recently used first. */
+export function projectNames(machines: MachineView[]): string[] {
+  const last = new Map<string, number>();
+  for (const m of machines) for (const s of m.sessions) last.set(projectOf(s), Math.max(last.get(projectOf(s)) ?? 0, s.createdAt));
+  return [...last.entries()].sort((a, b) => b[1] - a[1]).map(([name]) => name);
+}
+
+const samePath = (a: string, b: string) => a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
+
+function newestOn(machine: MachineView | undefined, test: (s: SessionInfo) => boolean): SessionInfo | undefined {
+  let best: SessionInfo | undefined;
+  for (const s of machine?.sessions ?? []) if (test(s) && (!best || s.createdAt > best.createdAt)) best = s;
+  return best;
+}
+
+/** The folder of a project's newest session on that machine. */
+export function projectFolder(project: string, machineId: string, machines = get().machines): string | undefined {
+  return newestOn(machineById(machineId, machines), (s) => projectOf(s) === project)?.cwd;
+}
+
+/** The project of the newest session in that folder on that machine. */
+export function folderProject(cwd: string, machineId: string, machines = get().machines): string | undefined {
+  if (!cwd.trim()) return undefined;
+  const s = newestOn(machineById(machineId, machines), (x) => samePath(x.cwd, cwd.trim()));
+  return s ? projectOf(s) : undefined;
 }
 
 export function activeTab(state = get()): Tab | undefined {
@@ -165,22 +230,65 @@ const attentionSeen = new Map<string, boolean>();
 let baselineSeen = false;
 let activitySeq = 0;
 
+/**
+ * Archive and restore answers this window applied before the machine's event confirmed them.
+ * The hub batches updates, so an update built just before the change can still arrive after
+ * the answer: it must not bring the old state back (the list would flicker and the activity
+ * feed would log a restore that never happened).
+ */
+const expectedArchive = new Map<string, { ref: SessionRef; archivedAt: number | undefined; until: number; seen?: SessionInfo }>();
+const EXPECT_MS = 1_000;
+
+function withExpected(m: MachineView): MachineView {
+  if (expectedArchive.size === 0) return m;
+  let changed = false;
+  const sessions = m.sessions.map((s) => {
+    const key = refKey({ machineId: m.id, sessionId: s.id });
+    const expected = expectedArchive.get(key);
+    if (!expected) return s;
+    if (Date.now() > expected.until || isArchived(s) === (expected.archivedAt !== undefined)) {
+      expectedArchive.delete(key);
+      return s;
+    }
+    expected.seen = s;
+    changed = true;
+    return { ...s, archivedAt: expected.archivedAt };
+  });
+  return changed ? { ...m, sessions } : m;
+}
+
+/** No confirming event in time (another window changed it again, say): show what was last seen. */
+function settleExpected(key: string): void {
+  const expected = expectedArchive.get(key);
+  if (!expected || Date.now() < expected.until) return;
+  expectedArchive.delete(key);
+  const seen = expected.seen;
+  if (!seen) return;
+  const before = get().machines;
+  set((s) => ({
+    machines: s.machines.map((m) => (m.id !== expected.ref.machineId ? m : { ...m, sessions: m.sessions.map((x) => (x.id === seen.id ? seen : x)) })),
+  }));
+  if (baselineSeen) recordActivity(before, get().machines);
+  afterMachinesChanged();
+}
+
 export function applyHubEvent(e: HubEvent): void {
   const before = get().machines;
   const diffable = baselineSeen;
   if (e.type === 'state') baselineSeen = true;
   if (e.type === 'state') {
-    set({ machines: e.state.machines, localMachineId: e.state.localMachineId });
+    set({ machines: e.state.machines.map(withExpected), localMachineId: e.state.localMachineId });
   } else if (e.type === 'machine') {
     // A machine the list did not have: added here, or joined from that machine.
     if (!get().machines.some((m) => m.id === e.machine.id)) {
       toast({ kind: 'success', title: `${e.machine.name} added`, text: 'It is managed from this computer now.' });
     }
+    const machine = withExpected(e.machine);
     set((s) => {
-      const idx = s.machines.findIndex((m) => m.id === e.machine.id);
+      const idx = s.machines.findIndex((m) => m.id === machine.id);
       const machines = [...s.machines];
-      if (idx >= 0) machines[idx] = e.machine;
-      else machines.push(e.machine);
+      if (idx >= 0) machines[idx] = machine;
+      else machines.push(machine);
       return { machines };
     });
   } else if (e.type === 'machine-removed') {
@@ -213,12 +321,18 @@ function recordActivity(prev: MachineView[], next: MachineView[]): void {
     for (const s of m.sessions) {
       const q = prevSessions.get(s.id);
       const ref = { machineId: m.id, sessionId: s.id };
+      // An archived session only reports being archived; what its program does then is not news.
+      if (isArchived(s)) {
+        if (q && !isArchived(q)) found.push({ tone: 'neutral', text: `${s.name} archived`, detail: m.name });
+        continue;
+      }
+      if (q && isArchived(q)) found.push({ tone: 'success', text: `${s.name} restored`, detail: m.name, ref });
       if (!q) found.push({ tone: 'success', text: `${s.name} started`, detail: `${s.agentName} on ${m.name}`, ref });
       else if (q.status !== 'exited' && s.status === 'exited') found.push({ tone: 'neutral', text: `${s.name} stopped`, detail: exitLabel(s), ref });
       else if (q.status === 'exited' && s.status !== 'exited') found.push({ tone: 'success', text: `${s.name} restarted`, detail: m.name, ref });
       if (q && !q.attention && s.attention && s.status !== 'exited') found.push({ tone: 'warning', text: `${s.name} needs you`, detail: s.notice, ref });
     }
-    for (const q of p.sessions) if (!m.sessions.some((s) => s.id === q.id)) found.push({ tone: 'neutral', text: `${q.name} removed`, detail: m.name });
+    for (const q of p.sessions) if (!m.sessions.some((s) => s.id === q.id)) found.push({ tone: 'neutral', text: `${q.name} deleted`, detail: m.name });
   }
   for (const p of prev) if (!next.some((m) => m.id === p.id)) found.push({ tone: 'neutral', text: `${p.name} removed from your machines` });
   if (found.length === 0) return;
@@ -250,14 +364,14 @@ function afterMachinesChanged(): void {
   pruneWorkspace();
 }
 
-/** Panes that point to sessions that no longer exist become empty. */
+/** Panes that point to sessions that no longer exist, or were archived, become empty. */
 function pruneWorkspace(): void {
   const { tabs, machines, selected } = get();
   const known = (ref: SessionRef) => {
     const m = machineById(ref.machineId, machines);
     if (!m) return false;
     if (m.status !== 'online') return true; // unknown yet; keep
-    return m.sessions.some((s) => s.id === ref.sessionId);
+    return m.sessions.some((s) => s.id === ref.sessionId && !isArchived(s));
   };
   let changed = false;
   const next = tabs.map((t) => {
@@ -569,20 +683,162 @@ export function terminateSession(ref: SessionRef): void {
   });
 }
 
-export function removeSession(ref: SessionRef): void {
+/**
+ * Archive a session: no question, unless it is working (archiving stops its program). The
+ * machine checks again, so an agent that started working after the click still asks.
+ */
+export function archiveSession(ref: SessionRef): void {
   const s = sessionByRef(ref);
-  const running = s?.status !== 'exited';
+  if (s && isWorking(s)) confirmArchive(ref);
+  else void doArchive(ref, false);
+}
+
+function confirmArchive(ref: SessionRef): void {
+  const s = sessionByRef(ref);
   confirmAction({
-    title: `Remove ${s?.name ?? 'this session'}?`,
-    text: running ? 'The program is still running. Removing ends it and deletes the session from the list.' : 'The session and its scrollback are removed from the list.',
-    confirmLabel: running ? 'Stop and remove' : 'Remove',
+    title: `Archive ${s?.name ?? 'this session'}?`,
+    text: `${s?.agentName ?? 'The program'} is working. Archiving stops it now, as Stop does. You can restore the session later from Archived, stopped.`,
+    confirmLabel: 'Stop and archive',
+    danger: true,
+    onConfirm: () => doArchive(ref, true),
+  });
+}
+
+async function doArchive(ref: SessionRef, force: boolean): Promise<void> {
+  const s = sessionByRef(ref);
+  const running = !!s && s.status !== 'exited';
+  const places = panesShowing(ref);
+  try {
+    const info = await api.archiveSession(ref.machineId, ref.sessionId, force);
+    markArchived(ref, info.archivedAt ?? Date.now());
+  } catch (err) {
+    if (!force && err instanceof ApiError && err.code === 'session-working') return confirmArchive(ref);
+    return errorToast('Could not archive the session', err);
+  }
+  toast({
+    kind: 'success',
+    title: `${s?.name ?? 'The session'} archived`,
+    text: running ? 'Its program was stopped. Restore it from Archived, in the Sessions panel.' : 'Restore it from Archived, in the Sessions panel.',
+    action: { label: 'Undo', run: () => void undoArchive([{ ref, places }]) },
+  });
+}
+
+/** Archive every stopped session of the list (no question: none of them is working). */
+export async function archiveStopped(items: SessionItem[]): Promise<void> {
+  const targets = stoppedArchivable(items).map(({ machine, session }) => {
+    const ref = { machineId: machine.id, sessionId: session.id };
+    return { ref, name: session.name, places: panesShowing(ref) };
+  });
+  if (targets.length === 0) return;
+  const results = await Promise.allSettled(targets.map(({ ref }) => api.archiveSession(ref.machineId, ref.sessionId, false)));
+  const done = targets.filter((_, i) => results[i]!.status === 'fulfilled');
+  for (const t of done) markArchived(t.ref, Date.now());
+  const failed = targets.length - done.length;
+  toast({
+    kind: failed ? 'error' : 'success',
+    title: done.length === 1 ? `${done[0]!.name} archived` : `${done.length} sessions archived`,
+    text: failed ? `${failed} could not be archived; try again when their machine is reachable.` : 'Restore them from Archived, in the Sessions panel.',
+    action: done.length ? { label: 'Undo', run: () => void undoArchive(done) } : undefined,
+  });
+}
+
+type PanePlace = { tabId: string; paneId: string };
+
+function panesShowing(ref: SessionRef): PanePlace[] {
+  return get().tabs.flatMap((t) => leaves(t.root).flatMap((l) => (sameRef(l.ref, ref) ? [{ tabId: t.id, paneId: l.id }] : [])));
+}
+
+/** Undo: restore, and put each session back in the panes it was in, if they are still empty. */
+async function undoArchive(list: { ref: SessionRef; places: PanePlace[] }[]): Promise<void> {
+  const ok = await Promise.all(list.map(({ ref }) => restoreSession(ref, false)));
+  set((s) => ({
+    tabs: s.tabs.map((t) => {
+      let root = t.root;
+      list.forEach(({ ref, places }, i) => {
+        if (!ok[i] || locate(s.tabs, ref)) return;
+        for (const p of places) if (p.tabId === t.id && findLeaf(root, p.paneId) && !findLeaf(root, p.paneId)!.ref) root = mapLeaf(root, p.paneId, (l) => ({ ...l, ref }));
+      });
+      return root === t.root ? t : { ...t, root };
+    }),
+  }));
+}
+
+/**
+ * Apply an archive or restore the machine just confirmed, before its event arrives: the list
+ * changes at once, and a pane can be refilled without the next event emptying it again.
+ */
+function markArchived(ref: SessionRef, archivedAt: number | undefined): void {
+  const before = get().machines;
+  const key = refKey(ref);
+  expectedArchive.set(key, { ref, archivedAt, until: Date.now() + EXPECT_MS });
+  setTimeout(() => settleExpected(key), EXPECT_MS + 50);
+  set((s) => ({
+    machines: s.machines.map((m) =>
+      m.id !== ref.machineId ? m : { ...m, sessions: m.sessions.map((x) => (x.id === ref.sessionId ? { ...x, archivedAt } : x)) },
+    ),
+  }));
+  if (baselineSeen) recordActivity(before, get().machines);
+  afterMachinesChanged();
+}
+
+/** The stopped sessions of a list that can be archived now (online, on a machine that supports it). */
+export function stoppedArchivable(items: SessionItem[]): SessionItem[] {
+  return items.filter(({ machine, session }) => session.status === 'exited' && !isArchived(session) && canArchive(machine));
+}
+
+export async function restoreSession(ref: SessionRef, announce = true): Promise<boolean> {
+  try {
+    const info = await api.restoreSession(ref.machineId, ref.sessionId);
+    markArchived(ref, undefined);
+    if (announce) toast({ kind: 'success', title: `${info.name} restored`, text: 'It is back in the list, stopped.', action: { label: 'Open', run: () => openSession(ref) } }, 5_000);
+    return true;
+  } catch (err) {
+    errorToast('Could not restore the session', err);
+    return false;
+  }
+}
+
+/** Delete for good: always asks, and says so when it stops a program that is still working. */
+export function deleteSession(ref: SessionRef): void {
+  const s = sessionByRef(ref);
+  const agent = s?.agentName ?? 'the program';
+  const running = !!s && s.status !== 'exited';
+  const keep = s && isArchived(s) ? '' : ' To keep it, archive it instead.';
+  const text = s && isWorking(s)
+    ? `${s.agentName} is working. Deleting stops it now and removes the session and its screen for good. This can't be undone.`
+    : running
+      ? `This stops ${agent} and removes the session and its screen for good. This can't be undone.${keep}`
+      : `The session and its screen are removed for good. This can't be undone.${keep}`;
+  confirmAction({
+    title: `Delete ${s?.name ?? 'this session'}?`,
+    text,
+    confirmLabel: running ? 'Stop and delete' : 'Delete',
     danger: true,
     onConfirm: async () => {
       try {
-        await api.removeSession(ref.machineId, ref.sessionId);
+        await api.deleteSession(ref.machineId, ref.sessionId);
       } catch (err) {
-        errorToast('Could not remove the session', err);
+        errorToast('Could not delete the session', err);
       }
+    },
+  });
+}
+
+/** Delete every archived session on the machines that can be reached now; one question for all. */
+export function deleteAllArchived(): void {
+  const all = archivedSessions(get().machines);
+  const reachable = all.filter(({ machine }) => machine.status === 'online');
+  const skipped = all.length - reachable.length;
+  if (reachable.length === 0) return;
+  confirmAction({
+    title: reachable.length === 1 ? 'Delete 1 archived session?' : `Delete ${reachable.length} archived sessions?`,
+    text: `They are removed for good, with their screens. This can't be undone.${skipped ? ` ${skipped} on machines that cannot be reached now stay archived.` : ''}`,
+    confirmLabel: reachable.length === 1 ? 'Delete' : `Delete ${reachable.length}`,
+    danger: true,
+    onConfirm: async () => {
+      const results = await Promise.allSettled(reachable.map(({ machine, session }) => api.deleteSession(machine.id, session.id)));
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      if (failed) toast({ kind: 'error', title: failed === 1 ? '1 archived session was not deleted' : `${failed} archived sessions were not deleted`, text: 'Their machine did not answer; try again later.' }, 9_000);
     },
   });
 }
