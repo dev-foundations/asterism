@@ -10,9 +10,13 @@ namespace Asterism.Desktop;
 internal sealed class MainForm : Form
 {
     private const string AppTitle = "Asterism";
-    private const string UserAgentSuffix = " AsterismDesktop/0.3.0";
+    private const string UserAgentSuffix = " AsterismDesktop/0.4.0";
 
-    private static readonly Color Background = Color.FromArgb(0x0B, 0x0F, 0x19);
+    // The page's own colours (src/web/styles.css): background, and the icon bar / tab bar for the caption.
+    private static readonly Color DarkBackground = Color.FromArgb(0x0A, 0x0E, 0x18);
+    private static readonly Color DarkCaption = Color.FromArgb(0x0F, 0x14, 0x22);
+    private static readonly Color LightBackground = Color.FromArgb(0xF4, 0xF6, 0xFB);
+    private static readonly Color LightCaption = Color.FromArgb(0xFF, 0xFF, 0xFF);
     private static readonly Size MinimumLogicalSize = new(960, 600);
     private static readonly Size DefaultLogicalSize = new(1440, 900);
     private static readonly JsonSerializerOptions MessageJsonOptions = new() { PropertyNameCaseInsensitive = true };
@@ -27,23 +31,30 @@ internal sealed class MainForm : Form
     private ulong? appNavigationId;    // latest navigation to the daemon's origin, so its failure can be reported
     private bool starting;
     private bool wasMaximized;
+    private string themeChoice;        // "system", "light" or "dark": what the page last reported
+    private bool dark;                 // what that choice resolves to now
 
     public MainForm(DaemonLauncher launcher)
     {
         this.launcher = launcher;
         placementPath = Path.Combine(launcher.DataDir, "desktop.json");
+        WindowPlacement? saved = WindowPlacement.Load(placementPath);
+
+        // Until the page reports its theme, use the one it had last time (System by default).
+        themeChoice = saved?.Theme is "light" or "dark" ? saved.Theme : "system";
+        dark = ResolveDark(themeChoice);
 
         Text = AppTitle;
-        BackColor = Background;
+        BackColor = dark ? DarkBackground : LightBackground;
         if (LoadAppIcon() is { } icon)
         {
             Icon = icon;
         }
 
         AutoScaleMode = AutoScaleMode.None; // sizes below are scaled for DPI by hand
-        ApplyInitialBounds();
+        ApplyInitialBounds(saved);
 
-        webView.DefaultBackgroundColor = Background;
+        webView.DefaultBackgroundColor = BackColor;
         webView.KeyDown += OnWebViewKeyDown;
         Controls.Add(webView);
     }
@@ -51,7 +62,7 @@ internal sealed class MainForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        NativeMethods.UseDarkTitleBar(Handle, Background);
+        NativeMethods.SetTitleBarTheme(Handle, dark, dark ? DarkCaption : LightCaption);
         NativeMethods.MarkAsMainWindow(Handle);
     }
 
@@ -112,16 +123,16 @@ internal sealed class MainForm : Form
         Rectangle normal = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
         bool maximized = WindowState == FormWindowState.Maximized
             || (WindowState == FormWindowState.Minimized && wasMaximized);
-        new WindowPlacement(normal.X, normal.Y, normal.Width, normal.Height, maximized).Save(placementPath);
+        new WindowPlacement(normal.X, normal.Y, normal.Width, normal.Height, maximized) { Theme = themeChoice }.Save(placementPath);
     }
 
-    private void ApplyInitialBounds()
+    private void ApplyInitialBounds(WindowPlacement? saved)
     {
         StartPosition = FormStartPosition.Manual;
         Rectangle workArea = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(Point.Empty, DefaultLogicalSize);
         MinimumSize = Fit(ScaleToDpi(MinimumLogicalSize, DeviceDpi), workArea.Size);
 
-        if (WindowPlacement.Load(placementPath) is { IsOnScreen: true } saved)
+        if (saved is { IsOnScreen: true })
         {
             Bounds = saved.Bounds;
             WindowState = saved.Maximized ? FormWindowState.Maximized : FormWindowState.Normal;
@@ -175,7 +186,7 @@ internal sealed class MainForm : Form
         starting = true;
         try
         {
-            ShowPage(Pages.Loading());
+            ShowPage(Pages.Loading(dark));
             DaemonEndpoint started = await launcher.EnsureRunningAsync(closing.Token);
             if (closing.IsCancellationRequested)
             {
@@ -211,7 +222,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void ShowError(string title, string detail) => ShowPage(Pages.Error(title, detail));
+    private void ShowError(string title, string detail) => ShowPage(Pages.Error(title, detail, dark));
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
@@ -299,6 +310,9 @@ internal sealed class MainForm : Form
             case "title":
                 Text = string.IsNullOrWhiteSpace(message.Text) ? AppTitle : $"{message.Text.Trim()} — {AppTitle}";
                 break;
+            case "theme":
+                OnTheme(message.Choice, message.Resolved);
+                break;
             case "openExternal":
                 if (Uri.TryCreate(message.Url, UriKind.Absolute, out Uri? url) && IsWebUri(url))
                 {
@@ -316,6 +330,37 @@ internal sealed class MainForm : Form
             ShowError("The page stopped unexpectedly", "Retry reloads it. Your sessions keep running in the service.");
         }
     }
+
+    /// <summary>The page applied a theme: paint the title bar and background to match, and remember the choice.</summary>
+    private void OnTheme(string? choice, string? resolved)
+    {
+        themeChoice = choice is "light" or "dark" ? choice : "system";
+        bool nowDark = resolved switch
+        {
+            "dark" => true,
+            "light" => false,
+            _ => ResolveDark(themeChoice),
+        };
+        if (nowDark == dark)
+        {
+            return;
+        }
+
+        dark = nowDark;
+        BackColor = dark ? DarkBackground : LightBackground;
+        webView.DefaultBackgroundColor = BackColor;
+        if (IsHandleCreated)
+        {
+            NativeMethods.SetTitleBarTheme(Handle, dark, dark ? DarkCaption : LightCaption);
+        }
+    }
+
+    private static bool ResolveDark(string choice) => choice switch
+    {
+        "dark" => true,
+        "light" => false,
+        _ => !NativeMethods.AppsUseLightTheme(),
+    };
 
     private void OnAttention(bool active)
     {
@@ -370,5 +415,5 @@ internal sealed class MainForm : Form
 
     private static Size Fit(Size size, Size limit) => new(Math.Min(size.Width, limit.Width), Math.Min(size.Height, limit.Height));
 
-    private sealed record PageMessage(string? Type, bool? Active, string? Text, string? Url);
+    private sealed record PageMessage(string? Type, bool? Active, string? Text, string? Url, string? Choice, string? Resolved);
 }

@@ -1,5 +1,5 @@
-import { ArrowUp, Check, Copy, FolderOpen, Home, KeyRound, Loader2, Monitor, Pencil, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { ArrowUp, Check, ChevronRight, Copy, FolderOpen, Home, KeyRound, Loader2, Monitor, Pencil, Play, Plus, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   DEFAULT_PORT,
   decodePairingCode,
@@ -18,17 +18,19 @@ import {
   createSession,
   errorToast,
   machineById,
+  newSessionPrefs,
   reconnectMachine,
   recentFolders,
   removeMachine,
   renameSession,
+  saveNewSessionPrefs,
   sessionByRef,
   toast,
   useStore,
   type Dialog,
 } from '../lib/store.ts';
 import { AgentMark, OsGlyph } from './icons.tsx';
-import { MachinePill, Modal, Toggle } from './ui.tsx';
+import { MachinePill, Modal } from './ui.tsx';
 
 export function DialogHost() {
   const dialog = useStore((s) => s.dialog);
@@ -61,47 +63,93 @@ function splitArgs(text: string): string[] {
 function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-session' }> }) {
   const machines = useStore((s) => s.machines);
   const localId = useStore((s) => s.localMachineId);
+  const [prefs] = useState(newSessionPrefs);
   const online = machines.filter((m) => m.status === 'online');
-  const [machineId, setMachineId] = useState(dialog.machineId ?? (online.find((m) => m.id === localId) ?? online[0])?.id ?? localId);
+  // Explicit choices (a machine's "+", a project's "New session") beat what was used last time;
+  // a remembered machine that is offline, or an agent that is not installed, is skipped.
+  const [machineId, setMachineId] = useState(
+    () => dialog.machineId ?? (online.find((m) => m.id === prefs.machineId) ?? online.find((m) => m.id === localId) ?? online[0])?.id ?? localId,
+  );
   const machine = machineById(machineId, machines);
   const agents = machine?.info?.agents ?? [];
-  const firstAvailable = (agents.find((a) => a.id === 'claude' && a.available) ?? agents.find((a) => a.available))?.id;
-  const [agentId, setAgentId] = useState(dialog.agentId ?? firstAvailable ?? 'claude');
-  const [cwd, setCwd] = useState(dialog.cwd ?? recentFolders(machineId)[0] ?? machine?.info?.homeDir ?? '');
+  const pickAgent = (list: AgentInfo[]) => {
+    const usable = (id?: string) => (id ? list.find((a) => a.id === id && a.available)?.id : undefined);
+    return usable(prefs.agentId) ?? usable('claude') ?? list.find((a) => a.available)?.id;
+  };
+  const [agentId, setAgentId] = useState(() => dialog.agentId ?? pickAgent(agents) ?? 'claude');
+  const home = machine?.info?.homeDir;
+  const [cwd, setCwd] = useState(dialog.cwd ?? recentFolders(machineId)[0] ?? home ?? '');
   const [name, setName] = useState('');
+  const [group, setGroup] = useState(dialog.group ?? '');
   const [args, setArgs] = useState('');
   const [persistent, setPersistent] = useState(true);
-  const [openNow, setOpenNow] = useState(true);
+  const [background, setBackground] = useState(false);
+  const [advanced, setAdvanced] = useState(prefs.advanced === true);
   const [browsing, setBrowsing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
+  // Another machine: its most recent folder (or home), and an agent that exists there.
+  const shownFor = useRef(machineId);
   useEffect(() => {
-    // Switching machine: pick a sensible folder and an agent that exists there.
-    if (dialog.cwd && machineId === dialog.machineId) return;
-    setCwd(recentFolders(machineId)[0] ?? machine?.info?.homeDir ?? '');
-    if (!agents.find((a) => a.id === agentId && a.available) && firstAvailable) setAgentId(firstAvailable);
-  }, [machineId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (shownFor.current === machineId) return;
+    shownFor.current = machineId;
+    setBrowsing(false);
+    setCwd(recentFolders(machineId)[0] ?? machineById(machineId)?.info?.homeDir ?? '');
+  }, [machineId]);
+  // The machine's agents may arrive after the dialog opened.
+  useEffect(() => {
+    if (agentId === dialog.agentId || agents.length === 0 || agents.some((a) => a.id === agentId && a.available)) return;
+    const next = pickAgent(agents);
+    if (next) setAgentId(next);
+  }, [machineId, agents.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!cwd && home) setCwd(home);
+  }, [home]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const agent = agents.find((a) => a.id === agentId);
   const placeholder = `${agent?.name ?? 'Session'} · ${cwd ? folderName(cwd) : 'folder'}`;
-  const ordered = [...agents].sort((a, b) => Number(b.kind === 'agent') - Number(a.kind === 'agent'));
+  const ordered = [...agents].sort((a, b) => Number(b.kind === 'agent') - Number(a.kind === 'agent') || Number(b.available) - Number(a.available));
+  const recent = recentFolders(machineId);
+
+  // What "Advanced options" hides that differs from the defaults, so a closed section never surprises.
+  const summary = [
+    name.trim() && `name “${name.trim()}”`,
+    group.trim() && `project ${group.trim()}`,
+    args.trim() && 'extra arguments',
+    !persistent && 'temporary',
+    background && 'in the background',
+  ].filter(Boolean);
+
+  const toggleAdvanced = () => {
+    setAdvanced(!advanced);
+    saveNewSessionPrefs({ advanced: !advanced });
+  };
 
   const submit = async () => {
     if (busy) return; // Enter pressed again while the first create is still running
     setError(undefined);
     if (!machine || machine.status !== 'online') return setError('Choose a machine that is online.');
     if (!agent?.available) return setError(`${agent?.name ?? 'This agent'} is not installed on ${machine.name}.`);
-    if (!cwd.trim()) return setError('Choose a working directory.');
+    if (!cwd.trim()) return setError('Choose a folder for the session.');
     setBusy(true);
     try {
-      const size = { cols: 120, rows: 32 };
       await createSession(
         machineId,
-        { agentId, cwd: cwd.trim(), name: name.trim() || undefined, args: splitArgs(args), persistent, ...size },
-        openNow,
+        {
+          agentId,
+          cwd: cwd.trim(),
+          name: name.trim() || undefined,
+          group: group.trim() || undefined,
+          args: splitArgs(args),
+          persistent,
+          cols: 120,
+          rows: 32,
+        },
+        !background,
         dialog.target,
       );
+      saveNewSessionPrefs({ agentId, machineId });
       closeDialog();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -110,68 +158,110 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
     }
   };
 
+  // Agent chips behave like radio buttons: one tab stop, arrows move the choice.
+  const enabled = ordered.filter((a) => a.available);
+  const focusable = enabled.some((a) => a.id === agentId) ? agentId : enabled[0]?.id;
+  const onChipKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0;
+    if (!dir || enabled.length === 0) return;
+    e.preventDefault();
+    const idx = enabled.findIndex((a) => a.id === agentId);
+    const next = enabled[(idx + dir + enabled.length) % enabled.length]!;
+    setAgentId(next.id);
+    e.currentTarget.querySelector<HTMLElement>(`[data-agent="${CSS.escape(next.id)}"]`)?.focus();
+  };
+
   return (
     <Modal
       title="New session"
-      subtitle="Start Claude Code, Codex or another CLI on this or a remote machine."
-      icon={<Plus size={22} color="var(--accent-text)" />}
+      icon={<Plus size={20} color="var(--accent-text)" />}
       onClose={closeDialog}
-      size="wide"
+      size="compact"
       footer={
         <>
-          <span className="faint grow">The CLI runs exactly as installed on {machine?.name ?? 'the machine'}, with your own login and settings.</span>
+          <span className="grow" />
           <button className="btn" onClick={closeDialog}>
             Cancel
           </button>
-          <button className="btn primary" onClick={() => void submit()} disabled={busy}>
-            {busy ? <Loader2 size={15} className="spin" /> : <Check size={15} />} Create session
+          <button className="btn primary" data-testid="start-session" onClick={() => void submit()} disabled={busy}>
+            {busy ? <Loader2 size={15} className="spin" /> : <Play size={15} />} Start session
           </button>
         </>
       }
     >
       <form
+        className="form-grid"
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
       >
-        <div className="field">
-          <span className="field-label">Target machine</span>
-          <select className="select" value={machineId} onChange={(e) => setMachineId(e.target.value)}>
-            {machines.map((m) => (
-              <option key={m.id} value={m.id} disabled={m.status !== 'online'}>
-                {m.name}
-                {m.isLocal ? ' (this computer)' : ''} — {MACHINE_LABEL[m.status]}
-              </option>
-            ))}
-          </select>
+        <span className="form-label" id="ns-agent-label">
+          Agent
+        </span>
+        <div className="agent-chips" role="radiogroup" aria-labelledby="ns-agent-label" onKeyDown={onChipKey}>
+          {agents.length === 0 && <span className="faint">Waiting for {machine?.name ?? 'the machine'}…</span>}
+          {ordered.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="radio"
+              aria-checked={a.id === agentId}
+              tabIndex={a.id === focusable ? 0 : -1}
+              data-agent={a.id}
+              className={`agent-chip ${a.id === agentId ? 'selected' : ''}`}
+              disabled={!a.available}
+              onClick={() => setAgentId(a.id)}
+              title={a.available ? [a.name, a.version && `v${a.version}`, a.resolvedPath].filter(Boolean).join(' · ') : `${a.name} is not installed on ${machine?.name ?? 'this machine'}`}
+            >
+              <AgentMark agentId={a.id} kind={a.kind} size={16} />
+              {a.name}
+            </button>
+          ))}
         </div>
 
-        <div className="field">
-          <span className="field-label">Agent</span>
-          {agents.length === 0 && <div className="faint">Waiting for {machine?.name ?? 'the machine'}…</div>}
-          <div className="agent-cards">
-            {ordered.map((a) => (
-              <AgentCard key={a.id} agent={a} selected={a.id === agentId} onSelect={() => setAgentId(a.id)} />
-            ))}
-          </div>
-        </div>
+        {machines.length > 1 && (
+          <>
+            <label className="form-label" htmlFor="ns-machine">
+              Machine
+            </label>
+            <select id="ns-machine" className="select" value={machineId} onChange={(e) => setMachineId(e.target.value)}>
+              {machines.map((m) => (
+                <option key={m.id} value={m.id} disabled={m.status !== 'online'}>
+                  {m.name}
+                  {m.isLocal ? ' (this computer)' : ''}
+                  {m.status !== 'online' ? ` — ${MACHINE_LABEL[m.status]}` : ''}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
 
-        <div className="field">
-          <span className="field-label">Working directory</span>
+        <label className="form-label" htmlFor="ns-folder">
+          Folder
+        </label>
+        <div className="form-field">
           <div className="row">
             <div className="input-with-icon grow">
               <FolderOpen size={15} />
-              <input className="input mono" value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="C:\Projects\my-app" spellCheck={false} />
+              <input
+                id="ns-folder"
+                className="input mono"
+                value={cwd}
+                onChange={(e) => setCwd(e.target.value)}
+                placeholder="C:\Projects\my-app"
+                spellCheck={false}
+                autoFocus
+              />
             </div>
-            <button type="button" className="btn" onClick={() => setBrowsing(!browsing)} disabled={!machine || machine.status !== 'online'}>
-              <FolderOpen size={15} /> Browse
+            <button type="button" className={`btn ${browsing ? 'pressed' : ''}`} aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} disabled={!machine || machine.status !== 'online'}>
+              Browse
             </button>
           </div>
-          {recentFolders(machineId).length > 0 && !browsing && (
-            <div className="chips">
-              {recentFolders(machineId).map((p) => (
-                <button type="button" key={p} className={`chip ${p === cwd ? 'active' : ''}`} onClick={() => setCwd(p)} title={p}>
+          {recent.length > 0 && !browsing && (
+            <div className="chips recent">
+              {recent.slice(0, 5).map((p) => (
+                <button type="button" key={p} className={`chip small ${p === cwd ? 'active' : ''}`} onClick={() => setCwd(p)} title={p}>
                   {folderName(p)}
                 </button>
               ))}
@@ -189,49 +279,53 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
           )}
         </div>
 
-        <div className="row" style={{ gap: 14, alignItems: 'flex-start' }}>
-          <div className="field grow">
-            <span className="field-label">Session name</span>
-            <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={placeholder} maxLength={80} />
+        <button type="button" className="disclosure" aria-expanded={advanced} aria-controls="ns-advanced" onClick={toggleAdvanced}>
+          <ChevronRight size={15} className="chev" />
+          Advanced options
+          {!advanced && summary.length > 0 && <span className="faint"> · {summary.join(', ')}</span>}
+        </button>
+        {advanced && (
+          <div className="form-grid nested" id="ns-advanced">
+            <label className="form-label" htmlFor="ns-name">
+              Name
+            </label>
+            <input id="ns-name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={placeholder} maxLength={80} />
+            <label className="form-label" htmlFor="ns-project">
+              Project
+            </label>
+            <input id="ns-project" className="input" value={group} onChange={(e) => setGroup(e.target.value)} placeholder={cwd ? `${folderName(cwd)} (the folder)` : 'The folder name'} maxLength={80} />
+            <label className="form-label" htmlFor="ns-args">
+              Arguments
+            </label>
+            <input
+              id="ns-args"
+              className="input mono"
+              value={args}
+              onChange={(e) => setArgs(e.target.value)}
+              placeholder={agentId === 'claude' ? 'e.g. --continue' : agentId === 'codex' ? 'e.g. resume' : 'Passed to the program as typed'}
+              spellCheck={false}
+            />
+            <span />
+            <div className="form-field">
+              <label className="checkbox-row" title="Off: the session ends shortly after the last window showing it closes">
+                <input type="checkbox" checked={persistent} onChange={(e) => setPersistent(e.target.checked)} />
+                Keep running when you close the window
+              </label>
+              <label className="checkbox-row">
+                <input type="checkbox" checked={background} onChange={(e) => setBackground(e.target.checked)} />
+                Start in the background (don't open it)
+              </label>
+            </div>
           </div>
-          <div className="field grow">
-            <span className="field-label">Extra arguments (optional)</span>
-            <input className="input mono" value={args} onChange={(e) => setArgs(e.target.value)} placeholder={agentId === 'claude' ? '--continue' : agentId === 'codex' ? 'resume' : ''} spellCheck={false} />
-          </div>
-        </div>
-
-        <div className="setting-row" style={{ paddingTop: 4 }}>
-          <div className="text">
-            <div className="label">Persistent session</div>
-            <div className="desc">Keeps running on {machine?.name ?? 'the machine'} when you close this window or lose the connection; reconnect any time.</div>
-          </div>
-          <Toggle on={persistent} onChange={setPersistent} label="Persistent session" />
-        </div>
-        <label className="checkbox-row">
-          <input type="checkbox" checked={openNow} onChange={(e) => setOpenNow(e.target.checked)} />
-          Open it now (otherwise it starts in the background)
-        </label>
+        )}
         {error && (
-          <div className="field-error row" style={{ marginTop: 10 }}>
+          <div className="field-error row form-wide">
             <TriangleAlert size={15} /> {error}
           </div>
         )}
         <button type="submit" hidden />
       </form>
     </Modal>
-  );
-}
-
-function AgentCard({ agent, selected, onSelect }: { agent: AgentInfo; selected: boolean; onSelect: () => void }) {
-  return (
-    <button type="button" className={`agent-card ${selected ? 'selected' : ''}`} disabled={!agent.available} onClick={onSelect} title={agent.resolvedPath ?? `${agent.command} was not found on PATH`}>
-      <AgentMark agentId={agent.id} kind={agent.kind} size={28} />
-      <div className="titles">
-        <div className="title">{agent.name}</div>
-        <div className="sub">{agent.available ? [agent.vendor, agent.version && `v${agent.version}`].filter(Boolean).join(' · ') || agent.command : 'Not installed on this machine'}</div>
-      </div>
-      <span className="radio" />
-    </button>
   );
 }
 

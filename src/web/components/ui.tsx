@@ -19,13 +19,15 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
-  size?: 'wide' | 'narrow';
+  size?: 'wide' | 'narrow' | 'compact';
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  // What had the focus before the dialog: read while rendering, because a field with
+  // autoFocus takes the focus before the effect below runs.
+  const [previous] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
   // Take the focus (a dialog opened with a shortcut would otherwise leave it in the terminal
   // behind it) and give it back on close, unless that element has been hidden meanwhile.
   useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     if (dialog && !dialog.contains(document.activeElement)) {
       (dialog.querySelector<HTMLElement>('.modal-body :is(input, select, textarea):not([disabled])') ?? dialog).focus();
@@ -143,14 +145,21 @@ export function Menu({ x, y, items, onClose }: { x: number; y: number; items: Me
   );
 }
 
-/** Hook: render a Menu at the mouse position or under a button. */
+/**
+ * Hook: render a Menu at the mouse position (context menu), under a button (`true` or
+ * 'below'), or beside it ('right', for the icon bar).
+ */
 export function useMenu() {
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
-  const open = (e: { clientX: number; clientY: number; currentTarget?: EventTarget | null; preventDefault?: () => void }, items: MenuItem[], below = false) => {
+  const open = (
+    e: { clientX: number; clientY: number; currentTarget?: EventTarget | null; preventDefault?: () => void },
+    items: MenuItem[],
+    placement: boolean | 'below' | 'right' = false,
+  ) => {
     e.preventDefault?.();
-    if (below && e.currentTarget instanceof HTMLElement) {
+    if (placement && e.currentTarget instanceof HTMLElement) {
       const r = e.currentTarget.getBoundingClientRect();
-      setMenu({ x: r.right - 210, y: r.bottom + 4, items });
+      setMenu(placement === 'right' ? { x: r.right + 6, y: r.top, items } : { x: r.right - 210, y: r.bottom + 4, items });
     } else setMenu({ x: e.clientX, y: e.clientY, items });
   };
   const element = menu ? <Menu {...menu} onClose={() => setMenu(null)} /> : null;
@@ -161,11 +170,11 @@ export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boo
   return <button type="button" className={`toggle ${on ? 'on' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)} />;
 }
 
-export function SessionPill({ session, machine }: { session: SessionInfo; machine?: MachineView }) {
+export function SessionPill({ session, machine, compact }: { session: SessionInfo; machine?: MachineView; compact?: boolean }) {
   const tone = sessionTone(session, machine);
   return (
-    <span className={`pill ${TONE_PILL[tone]}`}>
-      <span className={`dot ${tone === 'exited' ? 'exited' : tone === 'offline' ? 'offline' : tone}`} />
+    <span className={`pill ${TONE_PILL[tone]} ${compact ? 'compact' : ''}`}>
+      <span className={`dot ${tone}`} />
       {TONE_LABEL[tone]}
     </span>
   );
@@ -173,7 +182,7 @@ export function SessionPill({ session, machine }: { session: SessionInfo; machin
 
 export function SessionDot({ session, machine }: { session: SessionInfo; machine?: MachineView }) {
   const tone = sessionTone(session, machine);
-  return <span className={`dot ${tone === 'starting' ? 'connecting' : tone}`} title={TONE_LABEL[tone]} />;
+  return <span className={`dot ${tone}`} title={TONE_LABEL[tone]} role="img" aria-label={TONE_LABEL[tone]} />;
 }
 
 export function MachinePill({ machine }: { machine: MachineView }) {
@@ -184,6 +193,16 @@ export function MachinePill({ machine }: { machine: MachineView }) {
       {MACHINE_LABEL[machine.status]}
     </span>
   );
+}
+
+/** Re-render every `ms` so relative times ("3 min ago") stay current. */
+export function useNow(ms: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(timer);
+  }, [ms]);
+  return now;
 }
 
 export function Empty({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {

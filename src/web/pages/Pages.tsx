@@ -1,23 +1,27 @@
-import { Boxes, ExternalLink, FolderKanban, Keyboard, Monitor, Network, Plus, RotateCw, Search, Settings2, Square, SquareTerminal, Sun } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { Boxes, ExternalLink, Folder, FolderKanban, Keyboard, Monitor, MousePointerClick, Network, Plus, RotateCw, Search, Settings2, Square, SquareTerminal, Sun } from 'lucide-react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { LocalMachineDetails, MachineView, SessionInfo } from '../../shared/protocol.ts';
 import { AgentMark, OsGlyph, WindowsGlyph } from '../components/icons.tsx';
-import { MachineTree, SessionList } from '../components/Lists.tsx';
+import { SessionList } from '../components/Lists.tsx';
+import { DetailsPanel, SessionTree, SessionTreeActions, SidePanel } from '../components/Panels.tsx';
 import { TerminalView } from '../components/TerminalView.tsx';
 import { Workspace } from '../components/Workspace.tsx';
 import { Empty, MachinePill, SessionPill, Toggle } from '../components/ui.tsx';
+import { APP_NAME } from '../../shared/protocol.ts';
 import { api } from '../lib/api.ts';
 import { copyText, isDesktop } from '../lib/desktop.ts';
 import { exitLabel, folderName, shortPath, timeAgo } from '../lib/format.ts';
+import { closePanel, fittedWidths, useLayout, useNarrow, useViewportWidth } from '../lib/layout.ts';
+import { DEFAULT_FONT } from '../lib/settings.ts';
 import { SHORTCUT_HELP } from '../lib/shortcuts.ts';
 import {
   allSessions,
   confirmAction,
   errorToast,
+  focusActivePaneSoon,
   machineById,
   openSession,
   restartSession,
-  selectSession,
   sessionByRef,
   showDialog,
   terminateSession,
@@ -40,14 +44,8 @@ export function DashboardPage() {
   const projects = new Set(items.map((x) => x.session.group || folderName(x.session.cwd))).size;
   const ts = machines.find((m) => m.isLocal)?.info?.tailscale;
 
-  // Keep a selection so the preview is never empty when there are sessions.
-  useEffect(() => {
-    if (!selected || !sessionByRef(selected, machines)) {
-      const first = running[0] ?? items[0];
-      if (first) selectSession({ machineId: first.machine.id, sessionId: first.session.id });
-    }
-  }, [machines]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // No automatic pick: showing a session here makes this view its size (each resize makes the
+  // agent redraw), so the preview starts only when a session is chosen.
   const session = sessionByRef(selected, machines);
   const machine = selected ? machineById(selected.machineId, machines) : undefined;
 
@@ -87,32 +85,29 @@ export function DashboardPage() {
         <div className="panel preview" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           {session && selected ? (
             <>
-              <div className="pane-header">
-                <AgentMark agentId={session.agentId} kind={session.agentKind} size={26} />
-                <div className="pane-titles">
-                  <div className="pane-title">
-                    <span className="name">{session.name}</span>
-                    <SessionPill session={session} machine={machine} />
-                  </div>
-                  <div className="pane-sub">
-                    <span>
-                      {session.agentName} · {machine?.name}
-                      {machine?.isLocal ? ' (local)' : ''}
-                    </span>
-                    <span className="cwd" title={session.cwd}>
-                      {shortPath(session.cwd)}
-                    </span>
-                  </div>
-                </div>
+              <div className="pane-header preview-header">
+                <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
+                <span className="pane-title">{session.name}</span>
+                <SessionPill session={session} machine={machine} compact />
+                <span className="pane-meta">
+                  <span className="where">
+                    {session.agentName} · {machine?.name}
+                    {machine?.isLocal ? ' (local)' : ''}
+                  </span>
+                  <span className="cwd" title={session.cwd}>
+                    <Folder size={11} />
+                    {shortPath(session.cwd, 48)}
+                  </span>
+                </span>
                 <button className="btn small" onClick={() => openSession(selected)}>
                   <ExternalLink size={14} /> Open in workspace
                 </button>
                 {session.status === 'exited' ? (
-                  <button className="btn small" onClick={() => void restartSession(selected)} disabled={machine?.status !== 'online'}>
+                  <button className="btn small ghost" onClick={() => void restartSession(selected)} disabled={machine?.status !== 'online'}>
                     <RotateCw size={14} /> Restart
                   </button>
                 ) : (
-                  <button className="btn small" onClick={() => terminateSession(selected)} disabled={machine?.status !== 'online'}>
+                  <button className="btn small ghost" onClick={() => terminateSession(selected)} disabled={machine?.status !== 'online'}>
                     <Square size={14} /> Stop
                   </button>
                 )}
@@ -124,6 +119,10 @@ export function DashboardPage() {
                 </div>
               )}
             </>
+          ) : items.length > 0 ? (
+            <Empty icon={<MousePointerClick size={26} />} title="Pick a session to preview it">
+              <div className="muted">Click a session in the list to see its screen here; double-click opens it in the workspace.</div>
+            </Empty>
           ) : (
             <Empty icon={<SquareTerminal size={26} />} title="No sessions yet">
               <div className="muted">Start Claude Code or Codex on this computer or on a machine in your tailnet.</div>
@@ -159,11 +158,39 @@ function StatCard({ icon, label, value, sub }: { icon: React.ReactNode; label: s
 // ------------------------------------------------------------------ sessions (workspace)
 
 export function SessionsPage() {
-  const treeHidden = useStore((s) => s.settings.treeHidden);
+  const layout = useLayout();
+  const narrow = useNarrow();
+  const viewport = useViewportWidth();
+  const fitted = fittedWidths(layout, viewport);
+  const leftShown = narrow ? layout.overlay === 'left' : layout.left.open;
+  const rightShown = narrow ? layout.overlay === 'right' : layout.right.open;
+  // Docked panels take room from the workspace; in a narrow window they float over it.
+  const style = {
+    '--left-w': `${narrow ? layout.left.width : fitted.left}px`,
+    '--right-w': `${narrow ? layout.right.width : fitted.right}px`,
+  } as CSSProperties;
   return (
-    <div className={`sessions-page ${treeHidden ? 'tree-hidden' : ''}`}>
-      {!treeHidden ? <MachineTree /> : <div />}
+    <div className={`sessions-page ${narrow ? 'narrow' : ''}`} style={style}>
+      {leftShown && (
+        <SidePanel side="left" title="Sessions" actions={<SessionTreeActions />}>
+          <SessionTree />
+        </SidePanel>
+      )}
       <Workspace />
+      {rightShown && (
+        <SidePanel side="right" title="Details">
+          <DetailsPanel />
+        </SidePanel>
+      )}
+      {narrow && layout.overlay && (
+        <div
+          className="panel-scrim"
+          onMouseDown={() => {
+            closePanel(layout.overlay!);
+            focusActivePaneSoon();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -175,6 +202,7 @@ export function MachinesPage() {
   const [q, setQ] = useState('');
   const [os, setOs] = useState<'all' | 'win32' | 'linux' | 'darwin'>('all');
   const countOs = (p: string) => machines.filter((m) => (m.info?.os.platform ?? 'win32') === p).length;
+  const kinds = (['win32', 'linux', 'darwin'] as const).filter((k) => countOs(k) > 0);
   const list = machines.filter(
     (m) => (os === 'all' || (m.info?.os.platform ?? 'win32') === os) && `${m.name} ${m.host} ${m.info?.hostname ?? ''}`.toLowerCase().includes(q.toLowerCase()),
   );
@@ -193,21 +221,27 @@ export function MachinesPage() {
       </div>
       <div className="panel">
         <div className="panel-header">
-          <div className="chips">
-            {(
-              [
-                ['all', `All ${machines.length}`],
-                ['win32', `Windows ${countOs('win32')}`],
-                ['linux', `Linux ${countOs('linux')}`],
-                ['darwin', `macOS ${countOs('darwin')}`],
-              ] as const
-            ).map(([id, label]) => (
-              <button key={id} className={`chip ${os === id ? 'active' : ''}`} onClick={() => setOs(id)}>
-                {id === 'win32' && <WindowsGlyph size={13} color={os === id ? '#fff' : '#3b9cff'} />}
-                {label}
-              </button>
-            ))}
-          </div>
+          {kinds.length > 1 ? (
+            <div className="chips">
+              {(
+                [
+                  ['all', `All ${machines.length}`],
+                  ['win32', `Windows ${countOs('win32')}`],
+                  ['linux', `Linux ${countOs('linux')}`],
+                  ['darwin', `macOS ${countOs('darwin')}`],
+                ] as const
+              )
+                .filter(([id]) => id === 'all' || countOs(id) > 0)
+                .map(([id, label]) => (
+                  <button key={id} className={`chip ${os === id ? 'active' : ''}`} onClick={() => setOs(id)}>
+                    {id === 'win32' && <WindowsGlyph size={13} color={os === id ? '#fff' : '#3b9cff'} />}
+                    {label}
+                  </button>
+                ))}
+            </div>
+          ) : (
+            <span className="panel-title">{machines.length === 1 ? '1 machine' : `${machines.length} machines`}</span>
+          )}
           <span className="grow" />
           <div className="input-with-icon" style={{ width: 260 }}>
             <Search size={15} />
@@ -232,15 +266,6 @@ export function MachinesPage() {
           </tbody>
         </table>
         {list.length === 0 && <div className="empty faint">No machines match.</div>}
-      </div>
-      <div className="platform-card">
-        <div className="stat-icon">
-          <Monitor size={22} />
-        </div>
-        <div className="grow">
-          <strong>Ready for more platforms</strong>
-          <div className="muted">Windows today. The service is built on a cross-platform terminal layer, so Linux and macOS machines and more CLI agents can join later.</div>
-        </div>
       </div>
     </div>
   );
@@ -369,7 +394,7 @@ export function ProjectsPage() {
                 <button
                   className="btn small ghost"
                   style={{ justifySelf: 'start' }}
-                  onClick={() => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, target: { kind: 'tab' } })}
+                  onClick={() => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: latest.session.group || undefined, target: { kind: 'tab' } })}
                 >
                   <Plus size={14} /> New session in this project
                 </button>
@@ -384,8 +409,37 @@ export function ProjectsPage() {
 
 // ------------------------------------------------------------------ settings
 
+/** Applied on Enter or when leaving the field: each change re-renders every terminal. */
+function FontField({ value }: { value: string }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  const commit = () => {
+    const next = text.trim() || DEFAULT_FONT;
+    if (next !== value) updateSettings({ fontFamily: next });
+    else setText(value);
+  };
+  return (
+    <div className="row">
+      <input
+        className="input mono"
+        style={{ width: 300 }}
+        value={text}
+        aria-label="Terminal font"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === 'Enter' && commit()}
+        spellCheck={false}
+      />
+      <button className="btn small ghost" disabled={value === DEFAULT_FONT} onClick={() => updateSettings({ fontFamily: DEFAULT_FONT })}>
+        Default
+      </button>
+    </div>
+  );
+}
+
 export function SettingsPage() {
   const settings = useStore((s) => s.settings);
+  const localInfo = useStore((s) => s.machines.find((m) => m.isLocal)?.info);
   const [local, setLocal] = useState<LocalMachineDetails>();
   const [showCode, setShowCode] = useState(false);
   useEffect(() => {
@@ -409,11 +463,11 @@ export function SettingsPage() {
             <div className="setting-row">
               <div className="text">
                 <div className="label">Theme</div>
-                <div className="desc">Interface colours.</div>
+                <div className="desc">System follows the Windows light or dark mode.</div>
               </div>
-              <div className="segmented">
-                {(['dark', 'light', 'system'] as const).map((t) => (
-                  <button key={t} className={settings.theme === t ? 'active' : ''} onClick={() => updateSettings({ theme: t })}>
+              <div className="segmented" role="radiogroup" aria-label="Theme">
+                {(['system', 'light', 'dark'] as const).map((t) => (
+                  <button key={t} role="radio" aria-checked={settings.theme === t} className={settings.theme === t ? 'active' : ''} onClick={() => updateSettings({ theme: t })}>
                     {t[0]!.toUpperCase() + t.slice(1)}
                   </button>
                 ))}
@@ -424,9 +478,9 @@ export function SettingsPage() {
                 <div className="label">Terminal colours</div>
                 <div className="desc">The CLIs pick their own palette; dark matches their defaults.</div>
               </div>
-              <div className="segmented">
+              <div className="segmented" role="radiogroup" aria-label="Terminal colours">
                 {(['dark', 'light'] as const).map((t) => (
-                  <button key={t} className={settings.terminalTheme === t ? 'active' : ''} onClick={() => updateSettings({ terminalTheme: t })}>
+                  <button key={t} role="radio" aria-checked={settings.terminalTheme === t} className={settings.terminalTheme === t ? 'active' : ''} onClick={() => updateSettings({ terminalTheme: t })}>
                     {t[0]!.toUpperCase() + t.slice(1)}
                   </button>
                 ))}
@@ -438,11 +492,13 @@ export function SettingsPage() {
                 <div className="desc">Also Ctrl+mouse wheel over a terminal.</div>
               </div>
               <div className="row">
-                <button className="btn small" onClick={() => updateSettings({ fontSize: settings.fontSize - 1 })}>
+                <button className="btn small" aria-label="Smaller" onClick={() => updateSettings({ fontSize: settings.fontSize - 1 })}>
                   −
                 </button>
-                <span style={{ width: 34, textAlign: 'center' }}>{settings.fontSize}</span>
-                <button className="btn small" onClick={() => updateSettings({ fontSize: settings.fontSize + 1 })}>
+                <span style={{ width: 34, textAlign: 'center' }} aria-live="polite" data-testid="font-size">
+                  {settings.fontSize}
+                </span>
+                <button className="btn small" aria-label="Larger" onClick={() => updateSettings({ fontSize: settings.fontSize + 1 })}>
                   +
                 </button>
               </div>
@@ -452,7 +508,7 @@ export function SettingsPage() {
                 <div className="label">Terminal font</div>
                 <div className="desc">Any monospace font installed on this computer.</div>
               </div>
-              <input className="input mono" style={{ width: 340 }} value={settings.fontFamily} onChange={(e) => updateSettings({ fontFamily: e.target.value })} />
+              <FontField value={settings.fontFamily} />
             </div>
             <div className="setting-row">
               <div className="text">
@@ -483,7 +539,8 @@ export function SettingsPage() {
                   <div className="text">
                     <div className="label">{local.hostname}</div>
                     <div className="desc">
-                      Port {local.port} · data in <span className="mono">{local.dataDir}</span>
+                      {APP_NAME} {localInfo?.appVersion ?? ''} · {localInfo?.os.name ?? 'Windows'} ({localInfo?.os.arch ?? 'x64'}) · port {local.port} · data in{' '}
+                      <span className="mono">{local.dataDir}</span>
                     </div>
                   </div>
                   <span className={`pill ${local.tailscaleListening ? 'success' : ''}`}>{local.tailscaleListening ? 'Reachable over Tailscale' : 'Local only'}</span>

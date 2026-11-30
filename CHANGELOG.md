@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.0 — 2026-11-30
+
+- **More room for the terminals.** An icon bar replaces the navigation column and the
+  top bar is gone. A thin status bar shows the machines, Tailscale, and the focused
+  session's folder and size. At 1600×900 a single terminal grows from 130×39 to 158×47
+  characters, or 191×47 with the sessions panel hidden.
+- **Two side panels**, each resizable (drag its edge; double-click restores the width),
+  hideable and remembered per window. **Sessions** on the left: filter, group by machine
+  or project, Ctrl+Shift+B to show or hide it. **Details** on the right, closed at first:
+  the focused session, what needs you, and recent activity. In narrow windows the panels
+  open over the terminals.
+- Dragging a panel edge or a divider resizes each session once, when you let go, so the
+  agents no longer redraw at every step.
+- **A smaller New session dialog**: the agent and the folder (and the machine, when there
+  are several). Name, project, arguments, keep running and start in the background are
+  under **Advanced options**. Enter starts the session, and the last agent and machine
+  are remembered.
+- **Theme: System by default**, with Light and Dark still available; settings saved by
+  0.3 switch to System once. No colour flash on load, and the desktop app's title bar and
+  start-up screen follow the theme.
+- One-line pane headers; tabs and dividers that work from the keyboard; one colour per
+  session state everywhere; text contrast of at least 4.5:1.
+- The app opens on **Sessions**, a banner says when the service can't be reached, and the
+  Dashboard preview waits for you to pick a session (attaching to one resizes it).
+- Only the UI and the desktop app changed: a 0.4.0 PC and a 0.3.0 PC can manage each
+  other.
+
 ## 0.3.0 — 2026-11-29
 
 - **Add a machine by name.** Install Asterism the same way on every PC (no options), then

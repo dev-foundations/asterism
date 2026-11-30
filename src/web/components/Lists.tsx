@@ -1,10 +1,10 @@
-import { ChevronDown, FolderClosed, Plus, Search } from 'lucide-react';
+import { ChevronDown, FolderClosed, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
-import { MACHINE_LABEL, folderName, sessionTone } from '../lib/format.ts';
-import { activeTab, allSessions, openSession, selectSession, showDialog, useStore } from '../lib/store.ts';
-import { findLeaf, leaves, refKey, sameRef, type SessionRef } from '../lib/workspace.ts';
-import { AgentMark, OsGlyph } from './icons.tsx';
+import { folderName, sessionTone } from '../lib/format.ts';
+import { allSessions, openSession, selectSession, useStore } from '../lib/store.ts';
+import { refKey, sameRef, type SessionRef } from '../lib/workspace.ts';
+import { AgentMark } from './icons.tsx';
 import { sessionMenuItems } from './sessionMenu.tsx';
 import { SessionDot, SessionPill, useMenu } from './ui.tsx';
 
@@ -26,7 +26,7 @@ function matches(filter: Filter, s: SessionInfo, m: MachineView): boolean {
   }
 }
 
-function textMatch(q: string, s: SessionInfo, m: MachineView): boolean {
+export function textMatch(q: string, s: SessionInfo, m: MachineView): boolean {
   if (!q) return true;
   const hay = `${s.name} ${s.group} ${s.cwd} ${s.agentName} ${m.name} ${s.title}`.toLowerCase();
   return q
@@ -124,90 +124,5 @@ export function SessionList({ selected }: { selected?: SessionRef }) {
       </div>
       {menu.element}
     </div>
-  );
-}
-
-/** Sessions page: every machine with its sessions, like the mockup's left column. */
-export function MachineTree() {
-  const machines = useStore((s) => s.machines);
-  const tabs = useStore((s) => s.tabs);
-  const activeRef = useStore((s) => {
-    const tab = activeTab(s);
-    return tab ? findLeaf(tab.root, tab.activePaneId)?.ref : undefined;
-  });
-  const [q, setQ] = useState('');
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const menu = useMenu();
-  const open = new Set(tabs.flatMap((t) => leaves(t.root).flatMap((l) => (l.ref ? [refKey(l.ref)] : []))));
-
-  return (
-    <aside className="tree">
-      <div className="tree-header">
-        <h2>Machines &amp; Sessions</h2>
-        <button className="icon-btn bordered" title="Add machine" onClick={() => showDialog({ kind: 'add-machine' })}>
-          <Plus size={17} />
-        </button>
-      </div>
-      <div className="tree-search">
-        <div className="input-with-icon">
-          <Search size={15} />
-          <input className="input" placeholder="Search machines or sessions…" value={q} onChange={(e) => setQ(e.target.value)} />
-        </div>
-      </div>
-      <div className="tree-body">
-        {machines.map((machine) => {
-          const sessions = machine.sessions.filter((s) => textMatch(q, s, machine));
-          if (q && sessions.length === 0 && !machine.name.toLowerCase().includes(q.toLowerCase())) return null;
-          const isCollapsed = collapsed[machine.id];
-          return (
-            <div className="tree-machine" key={machine.id}>
-              <div className="tree-machine-header" onClick={() => setCollapsed({ ...collapsed, [machine.id]: !isCollapsed })} title={machine.error}>
-                <ChevronDown size={15} color="var(--text-faint)" style={{ transform: isCollapsed ? 'rotate(-90deg)' : undefined, transition: 'transform .15s' }} />
-                <OsGlyph platform={machine.info?.os.platform} size={18} />
-                <div className="titles">
-                  <div className="title">
-                    {machine.name}
-                    {machine.isLocal && <span className="faint"> · local</span>}
-                  </div>
-                  <div className="subtitle">{[machine.info?.os.name, machine.isLocal ? 'this device' : machine.host].filter(Boolean).join(' · ')}</div>
-                </div>
-                <span className={`pill ${machine.status === 'online' ? 'success' : machine.status === 'connecting' ? 'warning' : machine.status === 'offline' ? '' : 'danger'}`}>
-                  {MACHINE_LABEL[machine.status]}
-                </span>
-              </div>
-              {!isCollapsed && (
-                <>
-                  {sessions.map((session) => {
-                    const ref = { machineId: machine.id, sessionId: session.id };
-                    const key = refKey(ref);
-                    return (
-                      <button
-                        key={key}
-                        className={`tree-session ${open.has(key) ? 'open' : ''} ${sameRef(activeRef, ref) ? 'active' : ''} ${session.status === 'exited' ? 'exited' : ''}`}
-                        onClick={() => openSession(ref)}
-                        onContextMenu={(e) => menu.open(e, sessionMenuItems(ref, session, machine))}
-                        title={`${session.name}\n${session.cwd}`}
-                      >
-                        <AgentMark agentId={session.agentId} kind={session.agentKind} size={17} />
-                        <span className="label">{session.name}</span>
-                        <SessionDot session={session} machine={machine} />
-                      </button>
-                    );
-                  })}
-                  <button
-                    className="tree-new"
-                    disabled={machine.status !== 'online'}
-                    onClick={() => showDialog({ kind: 'new-session', machineId: machine.id, target: { kind: 'tab' } })}
-                  >
-                    <Plus size={15} /> New session…
-                  </button>
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      {menu.element}
-    </aside>
   );
 }

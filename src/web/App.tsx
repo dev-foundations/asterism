@@ -1,22 +1,27 @@
 import { KeyRound } from 'lucide-react';
 import { useEffect } from 'react';
 import { DialogHost } from './components/dialogs.tsx';
-import { NavRail, StatusBar, Toasts, TopBar } from './components/Shell.tsx';
+import { ActivityBar, ConnectionBanner, StatusBar, Toasts } from './components/Shell.tsx';
 import { connectEvents } from './lib/api.ts';
-import { isDesktop } from './lib/desktop.ts';
-import { resolvedTheme } from './lib/settings.ts';
+import { isDesktop, setShellTheme, setWindowTitle } from './lib/desktop.ts';
+import { isPanelShown, togglePanel } from './lib/layout.ts';
+import { TERMINAL_THEMES, resolvedTheme } from './lib/settings.ts';
 import { matchShortcut, type ShortcutAction } from './lib/shortcuts.ts';
 import {
   activateTab,
   applyHubEvent,
+  attentionCount,
   closeActivePane,
   cycleTab,
   hasNeighbor,
   loadWorkspace,
   moveFocus,
+  setPage,
   showDialog,
   splitActive,
   useStore,
+  windowLabel,
+  type AppState,
 } from './lib/store.ts';
 import { forEachController, openControllerCount, retainControllers } from './lib/terminal.ts';
 import { leaves, refKey } from './lib/workspace.ts';
@@ -42,6 +47,13 @@ function runShortcut(action: ShortcutAction): void {
     case 'split-down':
       splitActive('column');
       return;
+    case 'toggle-sessions-panel':
+      // From another page, go to the workspace with the panel shown.
+      if (useStore.getState().page !== 'sessions') {
+        setPage('sessions');
+        if (!isPanelShown('left')) togglePanel('left');
+      } else togglePanel('left');
+      return;
     case 'focus-left':
     case 'focus-right':
     case 'focus-up':
@@ -56,10 +68,17 @@ function runShortcut(action: ShortcutAction): void {
   }
 }
 
+/** Ready for use: the service answers and this computer's agents are known (tests wait for it). */
+function isReady(s: AppState): boolean {
+  const local = s.machines.find((m) => m.isLocal);
+  return s.connection === 'online' && local?.status === 'online' && !!local.info;
+}
+
 export function App() {
   const page = useStore((s) => s.page);
   const settings = useStore((s) => s.settings);
   const connection = useStore((s) => s.connection);
+  const ready = useStore(isReady);
 
   useEffect(() => {
     const stop = connectEvents(applyHubEvent, (connection) => useStore.setState({ connection }));
@@ -67,17 +86,34 @@ export function App() {
     return stop;
   }, []);
 
-  // Theme.
+  // Theme (public/theme.js applied it before the first paint; this keeps it current).
   useEffect(() => {
-    const apply = () => document.documentElement.setAttribute('data-theme', resolvedTheme(settings.theme));
+    const apply = () => {
+      const resolved = resolvedTheme(settings.theme);
+      document.documentElement.setAttribute('data-theme', resolved);
+      setShellTheme(settings.theme, resolved);
+    };
     apply();
     const mq = window.matchMedia('(prefers-color-scheme: light)');
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
   }, [settings.theme]);
 
+  // The frame around each terminal takes the terminal's own background, not the UI's.
+  useEffect(() => {
+    document.documentElement.style.setProperty('--term-bg', TERMINAL_THEMES[settings.terminalTheme].background ?? '#090c15');
+    document.documentElement.setAttribute('data-terminal-theme', settings.terminalTheme);
+  }, [settings.terminalTheme]);
+
   // Terminal preferences reach every live terminal.
   useEffect(() => forEachController((c) => c.applySettings(settings)), [settings]);
+
+  // Window title: the focused session (or page) and how many sessions need you.
+  useEffect(() => {
+    const update = (s: AppState) => setWindowTitle(windowLabel(s), attentionCount(s.machines));
+    update(useStore.getState());
+    return useStore.subscribe(update);
+  }, []);
 
   // Only keep terminals that are shown somewhere (any tab, or the dashboard preview).
   useEffect(
@@ -132,10 +168,10 @@ export function App() {
   }
 
   return (
-    <div className={`app ${settings.navCollapsed ? 'nav-collapsed' : ''}`}>
-      <TopBar />
-      <NavRail />
+    <div className="app" data-ready={ready ? 'true' : 'false'}>
+      <ActivityBar />
       <main className="main">
+        <ConnectionBanner />
         {page === 'dashboard' && <DashboardPage />}
         {page === 'sessions' && <SessionsPage />}
         {page === 'machines' && <MachinesPage />}

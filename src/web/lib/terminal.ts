@@ -150,6 +150,11 @@ export class TerminalController {
     }
   }
 
+  /** Fit to the current box soon (after a layout change the observer may not report). */
+  refit(): void {
+    this.scheduleFit();
+  }
+
   private scheduleFit(): void {
     if (this.fitTimer) clearTimeout(this.fitTimer);
     this.fitTimer = window.setTimeout(() => this.fitNow(), 30);
@@ -157,6 +162,9 @@ export class TerminalController {
 
   private fitNow(): void {
     this.fitTimer = undefined;
+    // While a divider or panel edge is being dragged, the program is not resized at every
+    // step (each resize makes the agent redraw); endLayoutDrag() fits everything once.
+    if (layoutDragging) return;
     if (!this.opened || !this.host.isConnected || this.host.clientWidth < 40 || this.host.clientHeight < 30) return;
     // Parked (not on screen): the hidden parking lot's size must never resize the session.
     if (this.host.parentElement === parkingLot) return;
@@ -352,6 +360,25 @@ export class TerminalController {
 
 const controllers = new Map<string, TerminalController>();
 let parkingLot: HTMLDivElement | undefined;
+let layoutDragging = false;
+
+/**
+ * A divider or panel edge is being moved (mouse or keyboard): terminals keep their size
+ * until endLayoutDrag(), so the session is resized once instead of at every step.
+ */
+export function beginLayoutDrag(cursor?: 'col-resize' | 'row-resize'): void {
+  layoutDragging = true;
+  document.body.classList.add('resizing');
+  if (cursor) document.body.style.cursor = cursor;
+}
+
+export function endLayoutDrag(): void {
+  if (!layoutDragging) return;
+  layoutDragging = false;
+  document.body.classList.remove('resizing');
+  document.body.style.cursor = '';
+  for (const c of controllers.values()) c.refit();
+}
 
 declare global {
   interface Window {

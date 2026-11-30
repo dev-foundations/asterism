@@ -3,9 +3,15 @@ using System.Text.Json.Serialization;
 
 namespace Asterism.Desktop;
 
-/// <summary>Window bounds (normal state) and maximized flag, persisted in desktop.json.</summary>
+/// <summary>
+/// Window bounds (normal state), maximized flag and the page's theme choice, persisted in desktop.json.
+/// The theme is kept so the next start paints the title bar and background right before the page loads.
+/// </summary>
 internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool Maximized)
 {
+    /// <summary>"system", "light" or "dark"; missing in files written by 0.3 and earlier.</summary>
+    public string? Theme { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,

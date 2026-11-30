@@ -35,8 +35,38 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export function setAttention(count: number): void {
-  document.title = count > 0 ? `(${count}) Asterism` : 'Asterism';
   postToShell({ type: 'attention', active: count > 0, count });
+}
+
+let shownTitle: string | undefined;
+let shellTitle: string | undefined;
+
+/**
+ * The one place that writes the window title: "(2) api-refactor — Asterism". The desktop
+ * window gets the same text through the shell, which adds " — Asterism" itself.
+ */
+export function setWindowTitle(label: string | undefined, attention: number): void {
+  const prefix = attention > 0 ? `(${attention}) ` : '';
+  const title = label ? `${prefix}${label} — Asterism` : `${prefix}Asterism`;
+  if (title !== shownTitle) {
+    shownTitle = title;
+    document.title = title;
+  }
+  const forShell = label ? `${prefix}${label}` : '';
+  if (forShell !== shellTitle) {
+    shellTitle = forShell;
+    postToShell({ type: 'title', text: forShell });
+  }
+}
+
+let shellTheme = '';
+
+/** The desktop window paints its title bar and background to match (choice + what it resolved to). */
+export function setShellTheme(choice: string, resolved: 'dark' | 'light'): void {
+  const key = `${choice}/${resolved}`;
+  if (key === shellTheme) return;
+  shellTheme = key;
+  postToShell({ type: 'theme', choice, resolved });
 }
 
 export async function notify(title: string, body: string, onClick?: () => void): Promise<void> {

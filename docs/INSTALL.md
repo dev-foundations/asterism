@@ -60,7 +60,7 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.3.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.4.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -93,24 +93,39 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
 
 ## Using it
 
-- **New session**: pick the machine, the agent (Claude Code, Codex CLI, PowerShell,
-  Command Prompt or your own), the working folder (Browse lists the remote machine's
-  folders) and a name. *Extra arguments* go straight to the CLI, for example
-  `--continue` for Claude Code or `resume` for Codex.
-- **Tabs and splits**: split buttons in each pane header, `Alt+Shift+=` / `Alt+Shift+-`,
-  drag the divider, maximise a pane. Closing a pane or tab never stops the session.
-- **Reconnect**: open the session again from the tree or the dashboard. If the network
-  drops, the view reconnects by itself and shows the exact current screen.
-- **Stop / Restart / Remove** from the pane menu (`…`) or a right-click in the lists.
+- **New session** (`+` in the tab bar or the sessions panel): pick the agent (Claude
+  Code, Codex CLI, PowerShell, Command Prompt or your own) and the folder (Browse lists
+  the remote machine's folders); the machine too when you have more than one. Enter
+  starts it. *Advanced options* holds the name, the project, extra arguments that go
+  straight to the CLI (for example `--continue` for Claude Code or `resume` for Codex),
+  whether it keeps running when you close the window, and starting it in the background.
+  The dialog remembers the last agent and machine.
+- **Panels**: the sessions panel (left) lists every machine and its sessions, or every
+  project; the details panel (right, the button at the end of the tab bar) shows the
+  focused session, the sessions that need you and recent activity. Drag a panel's edge
+  to resize it (double-click for the default width) or hide it; `Ctrl+Shift+B` or the
+  Sessions icon shows and hides the sessions panel. In a narrow window the panels open
+  over the terminals instead. Dragging a panel edge or a divider resizes the sessions
+  once, when you let go.
+- **Tabs and splits**: split buttons in each pane header (shown on hover),
+  `Alt+Shift+=` / `Alt+Shift+-`, drag the divider, maximise a pane. Right-click a tab
+  for its session's actions. Closing a pane or tab never stops the session.
+- **Reconnect**: open the session again from the sessions panel or the dashboard. If
+  the network drops, the view reconnects by itself and shows the exact current screen.
+- **Stop / Restart / Remove** from the pane menu (`…`), the details panel or a
+  right-click in the lists.
+- **Theme**: Settings → Theme: System (follows Windows), Light or Dark. The desktop
+  window's title bar follows it.
 - **Copy and paste**: select and press Ctrl+C (or right-click) to copy; Ctrl+V or
   right-click to paste text. Keys such as Alt+V reach the CLI untouched. An agent that
   pastes images reads the clipboard of the machine *it* runs on, as over SSH (not
   verified yet with the agents' image paste).
 
 Shortcut keys handled by the app: Ctrl+Shift+N (new session), Ctrl+Shift+W (close
-pane), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+Shift+1…9, Alt+Shift+= / Alt+Shift+-,
-Alt+Arrow (only when there is a pane in that direction). Every other key reaches the
-CLI. In a browser tab, Ctrl+W/T/N belong to the browser, so use the desktop app.
+pane), Ctrl+Shift+B (sessions panel), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+Shift+1…9,
+Alt+Shift+= / Alt+Shift+-, Alt+Arrow (only when there is a pane in that direction).
+Every other key reaches the CLI. In a browser tab, Ctrl+W/T/N belong to the browser,
+so use the desktop app.
 
 ## Update
 

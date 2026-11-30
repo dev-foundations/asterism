@@ -52,12 +52,17 @@ export const TONE_LABEL: Record<SessionTone, string> = {
   offline: 'Unreachable',
 };
 
+/**
+ * One colour per state, the same in every list, pill and dot (see .dot.* in styles.css):
+ * Needs you = amber, Working = indigo, Idle = green, Starting = indigo (steady),
+ * Stopped = grey, Unreachable = red.
+ */
 export const TONE_PILL: Record<SessionTone, string> = {
   attention: 'warning',
-  busy: 'success',
-  idle: 'accent',
+  busy: 'accent',
+  idle: 'success',
   exited: '',
-  starting: 'warning',
+  starting: 'accent',
   offline: 'danger',
 };
 

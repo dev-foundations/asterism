@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { CreateSessionRequest, HubEvent, MachineView, SessionInfo } from '../../shared/protocol.ts';
 import { api, type HubConnection } from './api.ts';
 import { notify, setAttention, copyText } from './desktop.ts';
+import { MACHINE_LABEL, exitLabel } from './format.ts';
 import { clampFont, loadSettings, saveSettings, type Settings } from './settings.ts';
 import { existingController } from './terminal.ts';
 import {
@@ -25,6 +26,25 @@ import {
 export type Page = 'dashboard' | 'sessions' | 'machines' | 'projects' | 'settings';
 const PAGES: Page[] = ['dashboard', 'sessions', 'machines', 'projects', 'settings'];
 
+export const PAGE_LABEL: Record<Page, string> = {
+  dashboard: 'Dashboard',
+  sessions: 'Sessions',
+  machines: 'Machines',
+  projects: 'Projects',
+  settings: 'Settings',
+};
+
+/** One line of the activity feed in the details panel (this window only, newest first). */
+export interface ActivityItem {
+  id: number;
+  at: number;
+  tone: 'success' | 'warning' | 'danger' | 'neutral';
+  text: string;
+  detail?: string;
+  ref?: SessionRef;
+  machineId?: string;
+}
+
 export interface Toast {
   id: string;
   kind: 'info' | 'success' | 'error' | 'attention';
@@ -36,7 +56,7 @@ export interface Toast {
 export type NewSessionTarget = { kind: 'tab' } | { kind: 'pane'; tabId: string; paneId: string };
 
 export type Dialog =
-  | { kind: 'new-session'; machineId?: string; agentId?: string; cwd?: string; target?: NewSessionTarget }
+  | { kind: 'new-session'; machineId?: string; agentId?: string; cwd?: string; group?: string; target?: NewSessionTarget }
   | { kind: 'add-machine' }
   | { kind: 'machine'; machineId: string }
   | { kind: 'rename'; ref: SessionRef }
@@ -54,11 +74,12 @@ export interface AppState {
   dialog?: Dialog;
   toasts: Toast[];
   settings: Settings;
+  activity: ActivityItem[];
 }
 
 function pageFromHash(): Page {
   const p = location.hash.replace(/^#\/?/, '') as Page;
-  return PAGES.includes(p) ? p : 'dashboard';
+  return PAGES.includes(p) ? p : 'sessions';
 }
 
 export const useStore = create<AppState>(() => ({
@@ -70,6 +91,7 @@ export const useStore = create<AppState>(() => ({
   workspaceLoaded: false,
   toasts: [],
   settings: loadSettings(),
+  activity: [],
 }));
 
 const set = useStore.setState;
@@ -99,8 +121,23 @@ export function focusedRef(state = get()): SessionRef | undefined {
   if (document.hidden) return undefined;
   if (state.page === 'dashboard') return state.selected;
   if (state.page !== 'sessions') return undefined;
+  return activeRef(state);
+}
+
+/** The session in the active pane of the active tab (whatever page is shown). */
+export function activeRef(state = get()): SessionRef | undefined {
   const tab = activeTab(state);
   return tab ? findLeaf(tab.root, tab.activePaneId)?.ref : undefined;
+}
+
+export function attentionCount(machines: MachineView[]): number {
+  return allSessions(machines).filter(({ session }) => session.attention && session.status !== 'exited').length;
+}
+
+/** What the window title names: the focused session on the Sessions page, else the page. */
+export function windowLabel(state = get()): string | undefined {
+  if (state.page !== 'sessions') return PAGE_LABEL[state.page];
+  return sessionByRef(activeRef(state), state.machines)?.name;
 }
 
 // ------------------------------------------------------------------ toasts
@@ -125,8 +162,13 @@ export function errorToast(title: string, err: unknown): void {
 // ------------------------------------------------------------------ hub events
 
 const attentionSeen = new Map<string, boolean>();
+let baselineSeen = false;
+let activitySeq = 0;
 
 export function applyHubEvent(e: HubEvent): void {
+  const before = get().machines;
+  const diffable = baselineSeen;
+  if (e.type === 'state') baselineSeen = true;
   if (e.type === 'state') {
     set({ machines: e.state.machines, localMachineId: e.state.localMachineId });
   } else if (e.type === 'machine') {
@@ -144,7 +186,45 @@ export function applyHubEvent(e: HubEvent): void {
   } else if (e.type === 'machine-removed') {
     set((s) => ({ machines: s.machines.filter((m) => m.id !== e.id) }));
   }
+  // The first full state is the starting point, not news.
+  if (diffable) recordActivity(before, get().machines);
   afterMachinesChanged();
+}
+
+function recordActivity(prev: MachineView[], next: MachineView[]): void {
+  const found: Omit<ActivityItem, 'id' | 'at'>[] = [];
+  const prevById = new Map(prev.map((m) => [m.id, m]));
+  for (const m of next) {
+    const p = prevById.get(m.id);
+    if (!p) {
+      found.push({ tone: 'success', text: `${m.name} added`, machineId: m.id });
+      continue;
+    }
+    if (p.status !== m.status && (m.status === 'online' || p.status === 'online')) {
+      found.push(
+        m.status === 'online'
+          ? { tone: 'success', text: `${m.name} is online`, machineId: m.id }
+          : { tone: m.status === 'offline' || m.status === 'connecting' ? 'neutral' : 'danger', text: `${m.name}: ${MACHINE_LABEL[m.status].toLowerCase()}`, detail: m.error, machineId: m.id },
+      );
+    }
+    // Session lists are only compared while the machine is reachable on both sides.
+    if (m.status !== 'online' || p.status !== 'online') continue;
+    const prevSessions = new Map(p.sessions.map((s) => [s.id, s]));
+    for (const s of m.sessions) {
+      const q = prevSessions.get(s.id);
+      const ref = { machineId: m.id, sessionId: s.id };
+      if (!q) found.push({ tone: 'success', text: `${s.name} started`, detail: `${s.agentName} on ${m.name}`, ref });
+      else if (q.status !== 'exited' && s.status === 'exited') found.push({ tone: 'neutral', text: `${s.name} stopped`, detail: exitLabel(s), ref });
+      else if (q.status === 'exited' && s.status !== 'exited') found.push({ tone: 'success', text: `${s.name} restarted`, detail: m.name, ref });
+      if (q && !q.attention && s.attention && s.status !== 'exited') found.push({ tone: 'warning', text: `${s.name} needs you`, detail: s.notice, ref });
+    }
+    for (const q of p.sessions) if (!m.sessions.some((s) => s.id === q.id)) found.push({ tone: 'neutral', text: `${q.name} removed`, detail: m.name });
+  }
+  for (const p of prev) if (!next.some((m) => m.id === p.id)) found.push({ tone: 'neutral', text: `${p.name} removed from your machines` });
+  if (found.length === 0) return;
+  const at = Date.now();
+  const items = found.map((f) => ({ ...f, id: ++activitySeq, at }));
+  set((s) => ({ activity: [...items.reverse(), ...s.activity].slice(0, 60) }));
 }
 
 function afterMachinesChanged(): void {
@@ -244,6 +324,19 @@ function focusSoon(ref: SessionRef): void {
   setTimeout(() => existingController(ref)?.activate(), 60);
 }
 
+/** After the layout changed: the keyboard goes to the active pane (its terminal, or its picker). */
+export function focusActivePaneSoon(): void {
+  const tab = activeTab();
+  if (!tab || get().page !== 'sessions') return;
+  const ref = findLeaf(tab.root, tab.activePaneId)?.ref;
+  if (ref) {
+    focusSoon(ref);
+    return;
+  }
+  const paneId = tab.activePaneId;
+  setTimeout(() => document.querySelector<HTMLElement>(`[data-pane-id="${paneId}"] .pane-picker .btn.primary`)?.focus(), 60);
+}
+
 export function placeInPane(tabId: string, paneId: string, ref: SessionRef): void {
   set((s) => ({
     tabs: clearRef(s.tabs, ref, paneId).map((t) => (t.id === tabId ? { ...t, root: mapLeaf(t.root, paneId, (l) => ({ ...l, ref })), activePaneId: paneId } : t)),
@@ -287,6 +380,7 @@ export function splitActive(dir: 'row' | 'column'): void {
   set((s) => ({
     tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, root: splitLeaf(t.root, t.activePaneId, dir, pane), activePaneId: pane.id, maximizedPaneId: undefined } : t)),
   }));
+  focusActivePaneSoon();
 }
 
 export function splitPane(tabId: string, paneId: string, dir: 'row' | 'column'): void {
@@ -295,6 +389,7 @@ export function splitPane(tabId: string, paneId: string, dir: 'row' | 'column'):
 }
 
 export function closePane(tabId: string, paneId: string): void {
+  const wasActive = get().activeTabId === tabId;
   set((s) => {
     const tab = s.tabs.find((t) => t.id === tabId);
     if (!tab) return {};
@@ -308,6 +403,7 @@ export function closePane(tabId: string, paneId: string): void {
     const activePaneId = tab.activePaneId === paneId ? leaves(root)[0]!.id : tab.activePaneId;
     return { tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, root, activePaneId, maximizedPaneId: undefined } : t)) };
   });
+  if (wasActive) focusActivePaneSoon();
 }
 
 export function closeActivePane(): void {
@@ -316,11 +412,18 @@ export function closeActivePane(): void {
 }
 
 export function closeTab(tabId: string): void {
+  const wasActive = get().activeTabId === tabId;
   set((s) => {
     const idx = s.tabs.findIndex((t) => t.id === tabId);
     const tabs = s.tabs.filter((t) => t.id !== tabId);
     return { tabs, activeTabId: s.activeTabId === tabId ? tabs[Math.min(idx, tabs.length - 1)]?.id : s.activeTabId };
   });
+  if (wasActive) focusActivePaneSoon();
+}
+
+export function closeOtherTabs(tabId: string): void {
+  set((s) => ({ tabs: s.tabs.filter((t) => t.id === tabId), activeTabId: tabId }));
+  focusActivePaneSoon();
 }
 
 export function setSplitSizesIn(tabId: string, splitId: string, sizes: number[]): void {
@@ -546,6 +649,37 @@ export function recentFolders(machineId: string): string[] {
     return all[machineId] ?? [];
   } catch {
     return [];
+  }
+}
+
+// The New session dialog starts with the agent and machine used last time, and with
+// "Advanced options" open or closed as it was left.
+const NEW_SESSION_KEY = 'asterism.newSession.v1';
+
+export interface NewSessionPrefs {
+  agentId?: string;
+  machineId?: string;
+  advanced?: boolean;
+}
+
+export function newSessionPrefs(): NewSessionPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NEW_SESSION_KEY) ?? '{}') as NewSessionPrefs;
+    return {
+      agentId: typeof raw.agentId === 'string' ? raw.agentId : undefined,
+      machineId: typeof raw.machineId === 'string' ? raw.machineId : undefined,
+      advanced: raw.advanced === true,
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function saveNewSessionPrefs(patch: NewSessionPrefs): void {
+  try {
+    localStorage.setItem(NEW_SESSION_KEY, JSON.stringify({ ...newSessionPrefs(), ...patch }));
+  } catch {
+    // storage full or disabled
   }
 }
 

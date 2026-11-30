@@ -9,29 +9,41 @@ export interface Settings {
   fontFamily: string;
   cursorBlink: boolean;
   notifications: boolean;
-  navCollapsed: boolean;
-  treeHidden: boolean;
 }
 
 export const DEFAULT_FONT = "'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace";
 
 export const DEFAULT_SETTINGS: Settings = {
-  theme: 'dark',
+  theme: 'system',
   terminalTheme: 'dark',
   fontSize: 14,
   fontFamily: DEFAULT_FONT,
   cursorBlink: true,
   notifications: true,
-  navCollapsed: false,
-  treeHidden: false,
 };
 
-const KEY = 'asterism.settings.v1';
+// v2 (0.4.0): the theme follows the system by default. Settings saved by 0.3 keep everything
+// except the theme, which switches to System once; a later choice is kept. public/theme.js
+// reads the same key before the first paint, so both must agree: no v2 entry means System.
+const KEY = 'asterism.settings.v2';
+const OLD_KEY = 'asterism.settings.v1';
+const THEMES: ThemeChoice[] = ['system', 'light', 'dark'];
 
 export function loadSettings(): Settings {
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
-    return { ...DEFAULT_SETTINGS, ...raw, fontSize: clampFont(raw.fontSize ?? DEFAULT_SETTINGS.fontSize) };
+    let raw = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Partial<Settings> | null;
+    if (!raw) {
+      const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? 'null') as Partial<Settings> | null;
+      raw = old ? { ...old, theme: 'system' } : {};
+    }
+    const merged = { ...DEFAULT_SETTINGS };
+    for (const k of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
+      if (raw[k] !== undefined && typeof raw[k] === typeof DEFAULT_SETTINGS[k]) (merged as Record<string, unknown>)[k] = raw[k];
+    }
+    if (!THEMES.includes(merged.theme)) merged.theme = 'system';
+    if (merged.terminalTheme !== 'light') merged.terminalTheme = 'dark';
+    merged.fontSize = clampFont(merged.fontSize);
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

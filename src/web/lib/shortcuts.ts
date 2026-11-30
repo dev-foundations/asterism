@@ -9,6 +9,7 @@ export type ShortcutAction =
   | 'prev-tab'
   | 'split-right'
   | 'split-down'
+  | 'toggle-sessions-panel'
   | 'focus-left'
   | 'focus-right'
   | 'focus-up'
@@ -26,6 +27,8 @@ export function matchShortcut(ev: KeyboardEvent, ctx: ShortcutContext): Shortcut
   if (ctrl && shift && !alt) {
     if (ev.code === 'KeyN' || ev.code === 'KeyT') return 'new-session';
     if (ev.code === 'KeyW') return 'close-pane';
+    // Ctrl+B without Shift still reaches the CLI.
+    if (ev.code === 'KeyB') return 'toggle-sessions-panel';
     if (ev.code === 'Tab') return 'prev-tab';
     const digit = /^Digit([1-9])$/.exec(ev.code);
     if (digit) return `tab-${Number(digit[1])}`;
@@ -45,6 +48,7 @@ export function matchShortcut(ev: KeyboardEvent, ctx: ShortcutContext): Shortcut
 export const SHORTCUT_HELP: { keys: string; what: string }[] = [
   { keys: 'Ctrl+Shift+N', what: 'New session' },
   { keys: 'Ctrl+Shift+W', what: 'Close pane (the session keeps running)' },
+  { keys: 'Ctrl+Shift+B', what: 'Show or hide the sessions panel' },
   { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', what: 'Next / previous tab' },
   { keys: 'Ctrl+Shift+1…9', what: 'Go to tab' },
   { keys: 'Alt+Shift+= / Alt+Shift+-', what: 'Split right / down' },

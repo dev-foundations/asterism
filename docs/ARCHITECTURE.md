@@ -27,7 +27,8 @@ Every PC runs the same **service** (`asterism serve`, Node.js + TypeScript). It 
 
 The UI is a React app with one xterm.js instance per open session. The desktop app is a
 thin WebView2 window around the same UI. It exists to hand keyboard shortcuts to the
-terminal, start the service, sign in, and flash the taskbar.
+terminal, start the service, sign in, flash the taskbar, and match its title bar to the
+UI's theme.
 
 ## Why this shape
 

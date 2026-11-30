@@ -1,8 +1,9 @@
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace Asterism.Desktop;
 
-/// <summary>Win32 helpers: dark title bar, taskbar flashing and single-instance activation.</summary>
+/// <summary>Win32 helpers: title bar theme, taskbar flashing and single-instance activation.</summary>
 internal static class NativeMethods
 {
     // Window property that lets a second instance find the main window regardless of its title.
@@ -14,14 +15,38 @@ internal static class NativeMethods
     private const uint FLASHW_STOP = 0;
     private const uint FLASHW_TRAY = 0x2;
     private const uint FLASHW_TIMERNOFG = 0xC;
+    private const uint SWP_NOSIZE = 0x1;
+    private const uint SWP_NOMOVE = 0x2;
+    private const uint SWP_NOZORDER = 0x4;
+    private const uint SWP_NOACTIVATE = 0x10;
+    private const uint SWP_FRAMECHANGED = 0x20;
+    private const uint SWP_NOOWNERZORDER = 0x200;
 
-    public static void UseDarkTitleBar(IntPtr hwnd, Color caption)
+    /// <summary>Light or dark title bar (caption buttons and text) with the given caption colour.</summary>
+    public static void SetTitleBarTheme(IntPtr hwnd, bool dark, Color caption)
     {
         // Failures are expected on Windows 10, where these attributes are partly or wholly unsupported.
-        int enabled = 1;
+        int enabled = dark ? 1 : 0;
         _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref enabled, sizeof(int));
         int colorRef = caption.R | (caption.G << 8) | (caption.B << 16);
         _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref colorRef, sizeof(int));
+        // A change while the window is shown is only painted after a frame change (Windows 10 in particular).
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+
+    /// <summary>Whether Windows is set to the light app mode (Settings, Personalization, Colors).</summary>
+    public static bool AppsUseLightTheme()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return key?.GetValue("AppsUseLightTheme") is int value && value != 0;
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return false; // unknown: keep the dark look the app always had
+        }
     }
 
     public static void MarkAsMainWindow(IntPtr hwnd) => SetProp(hwnd, MainWindowMarker, new IntPtr(1));
@@ -105,6 +130,10 @@ internal static class NativeMethods
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

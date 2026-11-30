@@ -5,12 +5,12 @@ namespace Asterism.Desktop;
 /// <summary>Inline pages shown with NavigateToString while the daemon's UI is unavailable.</summary>
 internal static class Pages
 {
-    public static string Loading() => Layout("""
+    public static string Loading(bool dark) => Layout(dark, """
         <div class="spinner" role="progressbar" aria-label="Starting"></div>
         <h1>Starting Asterism&hellip;</h1>
         """);
 
-    public static string Error(string title, string detail) => Layout($$"""
+    public static string Error(string title, string detail, bool dark) => Layout(dark, $$"""
         <h1>{{Encode(title)}}</h1>
         <p>{{Encode(detail)}}</p>
         <button id="retry" autofocus>Retry</button>
@@ -47,20 +47,25 @@ internal static class Pages
         </svg>
         """;
 
-    private static string Layout(string body) => $$"""
+    // Same palette as the app (src/web/styles.css), so the window does not change colour when the page loads.
+    private static string Palette(bool dark) => dark
+        ? "color-scheme: dark; --bg: #0A0E18; --text: #E7EAF3; --muted: #9AA3BA; --code: #1A2135; --track: #20283F; --accent: #5B5EF0; --accent-hover: #5154E6; --focus: #8F95FF;"
+        : "color-scheme: light; --bg: #F4F6FB; --text: #141A2C; --muted: #566079; --code: #E6EAF5; --track: #CFD5E3; --accent: #5457E8; --accent-hover: #4346D8; --focus: #4346D8;";
+
+    private static string Layout(bool dark, string body) => $$"""
         <!doctype html>
         <html lang="en">
         <head>
         <meta charset="utf-8">
         <title>Asterism</title>
         <style>
-          :root { color-scheme: dark; }
+          :root { {{Palette(dark)}} }
           html, body { height: 100%; margin: 0; }
           body {
             display: grid;
             place-items: center;
-            background: #0B0F19;
-            color: #E5E7EB;
+            background: var(--bg);
+            color: var(--text);
             font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
             user-select: none;
             cursor: default;
@@ -75,12 +80,12 @@ internal static class Pages
             text-align: center;
           }
           h1 { margin: 0; font-size: 18px; font-weight: 600; }
-          p { margin: 0; color: #9CA3AF; overflow-wrap: anywhere; user-select: text; }
+          p { margin: 0; color: var(--muted); overflow-wrap: anywhere; user-select: text; }
           code {
             padding: 1px 6px;
             border-radius: 4px;
-            background: #1F2937;
-            color: #E5E7EB;
+            background: var(--code);
+            color: var(--text);
             font-family: "Cascadia Mono", Consolas, monospace;
           }
           button {
@@ -88,18 +93,18 @@ internal static class Pages
             padding: 8px 22px;
             border: 0;
             border-radius: 6px;
-            background: #4F46E5;
+            background: var(--accent);
             color: #fff;
             font: inherit;
             font-weight: 600;
             cursor: pointer;
           }
-          button:hover { background: #6366F1; }
-          button:focus-visible { outline: 2px solid #A5B4FC; outline-offset: 2px; }
+          button:hover { background: var(--accent-hover); }
+          button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
           .spinner {
             width: 24px;
             height: 24px;
-            border: 3px solid #1F2937;
+            border: 3px solid var(--track);
             border-top-color: #7C3AED;
             border-radius: 50%;
             animation: spin .8s linear infinite;

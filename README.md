@@ -5,8 +5,8 @@ machines, the local one and remote ones reached through Tailscale, from one wind
 
 Each agent runs in a real Windows pseudoconsole (ConPTY) on its own machine, exactly as
 in Windows Terminal or the VS Code terminal: same TUI, colours, slash commands,
-permission prompts, keyboard shortcuts, logins, subscriptions and settings. Agent
-Control Center only relays your keystrokes and the screen. It never calls an LLM API,
+permission prompts, keyboard shortcuts, logins, subscriptions and settings. Asterism
+only relays your keystrokes and the screen. It never calls an LLM API,
 never runs `claude -p` / `codex exec`, never reads provider traffic or credentials and
 never types for the agent.
 
@@ -20,7 +20,10 @@ never types for the agent.
   project, reconnect, stop, restart, remove. Claude Code, Codex CLI, PowerShell and
   Command Prompt work out of the box; any other CLI can be added in `config.json`.
 - **Workspace**: tabs and split panes (side by side or stacked, resizable and
-  maximisable), a dashboard with a live preview, a machines table and a projects view.
+  maximisable), with most of the window left to the terminals. A sessions panel on the
+  left and a details panel on the right (session details, what needs you, recent
+  activity) can be resized or hidden. Also a dashboard with a preview, a machines table
+  and a projects view. Light and dark themes; System by default.
 - **Persistence**: sessions belong to the background service on their machine. Closing
   the window, losing Wi-Fi or a remote link drop never stops them. Reattaching shows the
   exact current screen and scrollback.
@@ -38,7 +41,7 @@ Build a release once, then install it on every PC:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.3.0-win-x64.zip
+npm run package          # -> release\Asterism-0.4.0-win-x64.zip
 ```
 
 On each Windows PC, unzip the release and run:

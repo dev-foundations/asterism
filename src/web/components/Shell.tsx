@@ -1,154 +1,174 @@
-import { Bell, CircleCheck, FolderKanban, Info, LayoutDashboard, Lock, Monitor, PanelLeft, Plus, Settings, ShieldCheck, ShieldOff, SquareTerminal, TriangleAlert, X } from 'lucide-react';
+import { Bell, CircleCheck, Folder, FolderKanban, Info, LayoutDashboard, Lock, Monitor, Settings, SquareTerminal, TriangleAlert, Unplug, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { APP_NAME } from '../../shared/protocol.ts';
-import { MACHINE_LABEL } from '../lib/format.ts';
-import { allSessions, dismissToast, openSession, setPage, showDialog, updateSettings, useStore, type Page } from '../lib/store.ts';
-import { AgentMark, Logo, OsGlyph } from './icons.tsx';
+import { MACHINE_LABEL, shortPath } from '../lib/format.ts';
+import { togglePanel, useLayout, useNarrow } from '../lib/layout.ts';
+import { activeRef, allSessions, dismissToast, machineById, openSession, sessionByRef, setPage, useStore, type Page } from '../lib/store.ts';
+import { AgentMark, Logo } from './icons.tsx';
 import { useMenu } from './ui.tsx';
 
 function useLocal() {
   return useStore((s) => s.machines.find((m) => m.isLocal));
 }
 
-export function TopBar() {
-  const machines = useStore((s) => s.machines);
-  const local = useLocal();
-  const connection = useStore((s) => s.connection);
-  const menu = useMenu();
-  const ts = local?.info?.tailscale;
-  const online = machines.filter((m) => m.status === 'online').length;
-  const attention = allSessions(machines).filter(({ session }) => session.attention && session.status !== 'exited');
-  return (
-    <header className="topbar">
-      <div className="brand">
-        <Logo />
-        <div>
-          <div className="brand-name">{APP_NAME}</div>
-          <div className="brand-sub">Claude Code · Codex CLI · Tailscale</div>
-        </div>
-      </div>
-      <div className="topbar-spacer" />
-      <div className="topbar-group">
-        {connection !== 'online' && (
-          <span className="pill danger large">
-            <TriangleAlert size={14} /> {connection === 'signed-out' ? 'Signed out' : 'Service unreachable'}
-          </span>
-        )}
-        <span className={`pill large ${ts?.online ? 'success' : ''}`} title={ts?.ipv4 ? `This computer is ${ts.ipv4}${ts.dnsName ? ` (${ts.dnsName})` : ''}` : 'Tailscale is not connected on this computer'}>
-          {ts?.online ? <ShieldCheck size={15} /> : <ShieldOff size={15} />}
-          Tailscale {ts?.online ? 'connected' : 'not connected'}
-        </span>
-        <span className="pill large outline">
-          <Monitor size={14} /> {online}/{machines.length} machines online
-        </span>
-        <button
-          className="icon-btn bordered"
-          title={attention.length ? `${attention.length} session(s) need you` : 'No sessions need you'}
-          onClick={(e) =>
-            menu.open(
-              e,
-              attention.length
-                ? [
-                    { section: 'Needs your attention', label: '' },
-                    ...attention.map(({ machine, session }) => ({
-                      label: `${session.name} — ${machine.name}`,
-                      icon: <AgentMark agentId={session.agentId} kind={session.agentKind} size={16} />,
-                      hint: session.notice?.slice(0, 30),
-                      onSelect: () => openSession({ machineId: machine.id, sessionId: session.id }),
-                    })),
-                  ]
-                : [{ label: 'Nothing needs your attention', icon: <CircleCheck size={15} />, disabled: true }],
-              true,
-            )
-          }
-        >
-          <Bell size={17} />
-          {attention.length > 0 && <span className="badge-dot">{attention.length}</span>}
-        </button>
-        <button className="icon-btn bordered" title="Settings" onClick={() => setPage('settings')}>
-          <Settings size={17} />
-        </button>
-      </div>
-      {menu.element}
-    </header>
-  );
-}
-
-const NAV: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
-  { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+const RAIL: { page: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { page: 'sessions', label: 'Sessions', icon: SquareTerminal },
+  { page: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { page: 'machines', label: 'Machines', icon: Monitor },
   { page: 'projects', label: 'Projects', icon: FolderKanban },
-  { page: 'settings', label: 'Settings', icon: Settings },
 ];
 
-export function NavRail() {
+/** The narrow icon bar on the left edge: pages, notifications and settings. */
+export function ActivityBar() {
   const page = useStore((s) => s.page);
   const machines = useStore((s) => s.machines);
-  const collapsed = useStore((s) => s.settings.navCollapsed);
   const local = useLocal();
-  const sessions = allSessions(machines);
-  const running = sessions.filter((x) => x.session.status !== 'exited').length;
-  const attention = sessions.filter((x) => x.session.attention && x.session.status !== 'exited').length;
+  const narrow = useNarrow();
+  const leftShown = useLayout((s) => (narrow ? s.overlay === 'left' : s.left.open));
+  const menu = useMenu();
+  const attention = allSessions(machines).filter(({ session }) => session.attention && session.status !== 'exited');
+  const version = local?.info?.appVersion;
   return (
-    <nav className="nav">
-      {NAV.map(({ page: p, label, icon: Icon }) => (
-        <button key={p} className={`nav-item ${page === p ? 'active' : ''}`} onClick={() => setPage(p)} title={label}>
-          <Icon size={18} />
-          <span>{label}</span>
-          {p === 'sessions' && running > 0 && <span className={`count ${attention ? 'alert' : ''}`}>{attention || running}</span>}
-          {p === 'machines' && <span className="count">{machines.length}</span>}
-        </button>
-      ))}
-      <div className="nav-section">Quick actions</div>
-      <button className="nav-item active" style={{ background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }} onClick={() => showDialog({ kind: 'new-session', target: { kind: 'tab' } })} title="New session (Ctrl+Shift+N)">
-        <Plus size={18} />
-        <span>New session</span>
-      </button>
-      <button className="nav-item" style={{ border: '1px solid var(--border-strong)' }} onClick={() => showDialog({ kind: 'add-machine' })} title="Add machine">
-        <Monitor size={18} />
-        <span>Add machine</span>
-      </button>
-      <div className="nav-spacer" />
-      <button className="nav-item" onClick={() => updateSettings({ navCollapsed: !collapsed })} title={collapsed ? 'Expand' : 'Collapse'}>
-        <PanelLeft size={18} />
-        <span>Collapse</span>
-      </button>
-      <div className="nav-footer">
-        <div className="row">
-          <span className={`dot ${local?.status ?? 'offline'}`} />
-          <strong>{APP_NAME}</strong>
-        </div>
-        <span>
-          v{local?.info?.appVersion ?? '…'} · {local?.info?.os.name ?? 'Windows'} ({local?.info?.os.arch ?? 'x64'})
-        </span>
+    <nav className="rail" aria-label="Main">
+      <div className="rail-logo" title={version ? `${APP_NAME} ${version}` : APP_NAME}>
+        <Logo size={26} />
       </div>
+      {RAIL.map(({ page: p, label, icon: Icon }) => {
+        const active = page === p;
+        // On the Sessions page, its icon shows and hides the sessions panel (like VS Code).
+        const toggles = p === 'sessions' && active;
+        const title = toggles ? `${leftShown ? 'Hide' : 'Show'} the sessions panel (Ctrl+Shift+B)` : label;
+        return (
+          <button
+            key={p}
+            className={`rail-item ${active ? 'active' : ''}`}
+            aria-current={active ? 'page' : undefined}
+            aria-label={label}
+            title={title}
+            data-testid={`nav-${p}`}
+            onClick={() => (toggles ? togglePanel('left') : setPage(p))}
+          >
+            <Icon size={20} strokeWidth={1.8} />
+            {p === 'sessions' && attention.length > 0 && (
+              <span className="rail-badge" aria-label={`${attention.length} need you`}>
+                {attention.length}
+              </span>
+            )}
+          </button>
+        );
+      })}
+      <div className="rail-spacer" />
+      <button
+        className="rail-item"
+        aria-label="Notifications"
+        title={attention.length ? `${attention.length} session(s) need you` : 'Notifications'}
+        onClick={(e) =>
+          menu.open(
+            e,
+            attention.length
+              ? [
+                  { section: 'Needs you', label: '' },
+                  ...attention.map(({ machine, session }) => ({
+                    label: `${session.name} — ${machine.name}`,
+                    icon: <AgentMark agentId={session.agentId} kind={session.agentKind} size={16} />,
+                    hint: session.notice?.slice(0, 30),
+                    onSelect: () => openSession({ machineId: machine.id, sessionId: session.id }),
+                  })),
+                ]
+              : [{ label: 'Nothing needs you', icon: <CircleCheck size={15} />, disabled: true }],
+            'right',
+          )
+        }
+      >
+        <Bell size={19} strokeWidth={1.8} />
+        {attention.length > 0 && <span className="rail-dot" />}
+      </button>
+      <button
+        className={`rail-item ${page === 'settings' ? 'active' : ''}`}
+        aria-current={page === 'settings' ? 'page' : undefined}
+        aria-label="Settings"
+        title="Settings"
+        data-testid="nav-settings"
+        onClick={() => setPage('settings')}
+      >
+        <Settings size={19} strokeWidth={1.8} />
+      </button>
+      {menu.element}
     </nav>
   );
 }
 
+/** Shown above the page while the service on this computer can't be reached. */
+export function ConnectionBanner() {
+  const connection = useStore((s) => s.connection);
+  const [wasOnline, setWasOnline] = useState(false);
+  useEffect(() => {
+    if (connection === 'online') setWasOnline(true);
+  }, [connection]);
+  if (connection === 'online' || connection === 'signed-out') return null;
+  if (connection === 'connecting' && !wasOnline) return null; // first connection: nothing to report yet
+  return (
+    <div className="conn-banner" role="status">
+      <Unplug size={15} />
+      <strong>{connection === 'offline' ? "Can't reach the Asterism service on this computer." : 'Reconnecting to the Asterism service…'}</strong>
+      <span className="muted">It retries on its own; your sessions keep running.</span>
+    </div>
+  );
+}
+
+/** One quiet line at the bottom: machines, Tailscale, and the focused session. */
 export function StatusBar() {
   const machines = useStore((s) => s.machines);
+  const connection = useStore((s) => s.connection);
+  const page = useStore((s) => s.page);
+  const ref = useStore((s) => activeRef(s));
   const local = useLocal();
   const ts = local?.info?.tailscale;
+  const online = machines.filter((m) => m.status === 'online').length;
+  const session = page === 'sessions' ? sessionByRef(ref, machines) : undefined;
+  const machine = session && ref ? machineById(ref.machineId, machines) : undefined;
+  // Without the service, the machine states shown last are stale: say so instead.
+  const summary =
+    connection !== 'online'
+      ? connection === 'connecting'
+        ? 'Connecting…'
+        : 'Service unreachable'
+      : machines.length === 0
+        ? 'No machines'
+        : machines.length === 1
+          ? `${machines[0]!.name} · ${MACHINE_LABEL[machines[0]!.status]}`
+          : online === machines.length
+            ? `${machines.length} machines online`
+            : `${online} of ${machines.length} machines online`;
+  const tone = connection !== 'online' ? 'offline' : machines.length > 0 && online === machines.length ? 'online' : online > 0 ? 'connecting' : 'offline';
   return (
     <footer className="statusbar">
-      {machines.map((m) => (
-        <span className="statusbar-item" key={m.id} title={m.error}>
-          <button onClick={() => showDialog({ kind: 'machine', machineId: m.id })}>
-            <OsGlyph platform={m.info?.os.platform} size={13} />
-            {m.name}
-            {m.isLocal ? ' (local)' : ''}
-            <span className={`dot ${m.status}`} />
-            {MACHINE_LABEL[m.status]}
-            {m.status === 'online' && m.latencyMs !== undefined && !m.isLocal && <span className="faint">{m.latencyMs} ms</span>}
-          </button>
-        </span>
-      ))}
-      <span className="grow" />
-      <span className="statusbar-item">
-        <Lock size={13} />
-        {ts?.online ? `Secure · Tailscale (${ts.ipv4 ?? 'connected'})` : 'Local only · Tailscale not connected'}
+      <button
+        className="status-item"
+        data-testid="machines-status"
+        onClick={() => setPage('machines')}
+        title={`${machines.map((m) => `${m.name}: ${MACHINE_LABEL[m.status]}${m.status === 'online' && m.latencyMs !== undefined && !m.isLocal ? ` (${m.latencyMs} ms)` : ''}`).join('\n')}\nClick to open Machines`}
+      >
+        <span className={`dot ${tone}`} />
+        {summary}
+      </button>
+      <span className="status-item" title={ts?.online ? `This computer is ${ts.ipv4 ?? ''}${ts.dnsName ? ` (${ts.dnsName})` : ''} on your tailnet` : 'Tailscale is not connected on this computer: only this computer can be used'}>
+        <Lock size={12} />
+        {ts?.online ? `Tailscale · ${ts.ipv4 ?? 'connected'}` : 'Tailscale not connected'}
       </span>
+      <span className="grow" />
+      {session && (
+        <>
+          {machines.length > 1 && <span className="status-item">{machine?.name}</span>}
+          <span className="status-item path" title={session.cwd}>
+            <Folder size={12} />
+            <span className="ellipsis">{shortPath(session.cwd, 56)}</span>
+          </span>
+          <span className="status-item" title="Size of the session (columns × rows)">
+            {session.cols}×{session.rows}
+          </span>
+        </>
+      )}
     </footer>
   );
 }
@@ -193,3 +213,4 @@ export function Toasts() {
     </div>
   );
 }
+
