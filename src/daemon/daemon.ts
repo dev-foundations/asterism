@@ -13,6 +13,8 @@ import { createHostApi, windowsBuild } from './hostApi.ts';
 import { Hub } from './hub.ts';
 import { createHubApi } from './hubApi.ts';
 import { Logger, type LogLevel } from './logger.ts';
+import { SleepGuard } from './macos.ts';
+import { ensurePtyHelperExecutable } from './session.ts';
 import { SessionManager } from './sessionManager.ts';
 import { isTailnetAddress, localTailscaleAddresses, tailscaleStatus, whois } from './tailscale.ts';
 
@@ -124,13 +126,18 @@ async function isOurDaemon(port: number): Promise<boolean> {
 
 export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   const dir = path.resolve(opts.dir ?? defaultDataDir());
-  fs.mkdirSync(dir, { recursive: true });
+  // Tokens live here: owner-only on macOS and Linux (Windows ignores the mode).
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const config = loadConfig(dir);
   const log = new Logger({ file: path.join(dir, 'logs', 'daemon.log'), console: opts.console ?? false, level: opts.logLevel ?? 'info' });
   const startedAt = Date.now();
   let port = opts.port ?? config.port;
 
   const env = new EnvProvider(log.child('env'));
+  // macOS / Linux: read the login shell's environment now, so the first agent list (which
+  // depends on its PATH) is already right. Windows reads the registry on first use, as before.
+  if (process.platform !== 'win32') void env.get();
+  ensurePtyHelperExecutable(log.child('sessions'));
   const agents = new AgentRegistry(config.agents, log.child('agents'));
   const sessions = new SessionManager({
     dir,
@@ -142,6 +149,13 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     windowsBuild: windowsBuild(),
   });
   sessions.load();
+
+  // macOS: a sleeping Mac drops off Tailscale, so stay awake while sessions run.
+  const sleepGuard = new SleepGuard(log.child('power'), process.platform === 'darwin' && config.keepAwake);
+  const syncSleepGuard = () => sleepGuard.update(sessions.list().filter((s) => s.status !== 'exited').length);
+  sessions.on('session', syncSleepGuard);
+  sessions.on('removed', syncSleepGuard);
+  syncSleepGuard();
 
   const hostApi = createHostApi({ config, sessions, agents, env, log: log.child('host'), appVersion: APP_VERSION, startedAt });
   const hub = new Hub({ dir, log: log.child('hub'), local: () => ({ id: config.machineId, name: os.hostname(), port, token: config.hostToken }) });
@@ -477,6 +491,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       hubApi.close();
       hostApi.close();
       await sessions.shutdown();
+      sleepGuard.stop();
       await Promise.all([closeServer(loopback), tsServer ? closeServer(tsServer) : undefined, testRemote ? closeServer(testRemote) : undefined]);
       log.info('daemon stopped');
     },

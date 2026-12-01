@@ -4,5 +4,11 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src/daemon/**/*.ts", "src/shared/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
+  "include": [
+    "src/daemon/**/*.ts",
+    "src/shared/**/*.ts",
+    "scripts/**/*.ts",
+    "test/**/*.ts",
+    "vitest.config.ts"
+  ]
 }

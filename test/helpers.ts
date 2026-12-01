@@ -11,6 +11,17 @@ const { Terminal } = xtermHeadless;
 
 export const FIXTURE = path.resolve(import.meta.dirname, 'fixtures', 'tui.mjs');
 
+const IS_WINDOWS = process.platform === 'win32';
+
+/**
+ * The test shell (agent id `ps`): Windows PowerShell on Windows, /bin/sh with a known
+ * prompt on macOS and Linux.
+ */
+export const TEST_SHELL = IS_WINDOWS
+  ? { id: 'ps', name: 'Windows PowerShell', kind: 'shell' as const, command: 'powershell.exe', args: ['-NoLogo', '-NoProfile'] }
+  : { id: 'ps', name: 'POSIX shell', kind: 'shell' as const, command: '/bin/sh', args: [], env: { PS1: 'POSIX-PROMPT$ ' } };
+export const SHELL_PROMPT = IS_WINDOWS ? /PS [A-Z]:\\.*>/ : /POSIX-PROMPT\$/;
+
 export interface TestDaemon {
   daemon: Daemon;
   home: string;
@@ -19,9 +30,16 @@ export interface TestDaemon {
   cleanup(): Promise<void>;
 }
 
-/** A real daemon (real ConPTY, real HTTP/WebSocket servers) in a throwaway data dir. */
+/** A real daemon (real ConPTY or Unix PTY, real HTTP/WebSocket servers) in a throwaway data dir. */
 export async function startTestDaemon(
-  opts: { remoteListener?: boolean; port?: number; home?: string; testIdentity?: StartOptions['testIdentity'] } = {},
+  opts: {
+    remoteListener?: boolean;
+    port?: number;
+    home?: string;
+    testIdentity?: StartOptions['testIdentity'];
+    /** Replaces the test shell profile (e.g. to make it missing, as PowerShell is on a Mac). */
+    shell?: Record<string, unknown>;
+  } = {},
 ): Promise<TestDaemon> {
   const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
   const workDir = path.join(home, 'work');
@@ -34,7 +52,7 @@ export async function startTestDaemon(
         bindTailscale: false,
         agents: [
           { id: 'fixture', name: 'Fixture TUI', kind: 'agent', command: process.execPath, args: [FIXTURE] },
-          { id: 'ps', name: 'Windows PowerShell', kind: 'shell', command: 'powershell.exe', args: ['-NoLogo', '-NoProfile'] },
+          opts.shell ?? TEST_SHELL,
         ],
       }),
     );

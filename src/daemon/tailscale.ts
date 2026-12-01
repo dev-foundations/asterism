@@ -32,24 +32,43 @@ export function localTailscaleAddresses(): { ipv4?: string; ipv6?: string } {
 
 let cliPath: string | null | undefined;
 
+/**
+ * Where the Tailscale CLI may be, in order. A service started by launchd only has
+ * /usr/bin:/bin:/usr/sbin:/sbin on PATH, so the usual macOS places are listed explicitly:
+ * the CLI the app installs, Homebrew's, and the app itself (its binary is also the CLI).
+ */
+export function tailscaleCliCandidates(platform: NodeJS.Platform = process.platform, envPath = process.env.PATH ?? '', programFiles = process.env.ProgramFiles): string[] {
+  if (platform === 'win32') {
+    return [
+      ...envPath.split(';').filter((d) => d.trim()).map((d) => path.win32.join(d.trim(), 'tailscale.exe')),
+      path.win32.join(programFiles ?? 'C:\\Program Files', 'Tailscale', 'tailscale.exe'),
+    ];
+  }
+  const fromPath = envPath.split(':').filter(Boolean).map((d) => path.posix.join(d, 'tailscale'));
+  const known = platform === 'darwin' ? ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale'] : ['/usr/bin/tailscale', '/usr/local/bin/tailscale'];
+  return [...new Set([...fromPath, ...known])];
+}
+
 function tailscaleCli(): string | null {
   if (cliPath !== undefined) return cliPath;
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          ...(process.env.PATH ?? '').split(';').map((d) => path.join(d.trim(), 'tailscale.exe')),
-          path.join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Tailscale', 'tailscale.exe'),
-        ]
-      : [...(process.env.PATH ?? '').split(':').map((d) => path.join(d, 'tailscale')), '/Applications/Tailscale.app/Contents/MacOS/Tailscale'];
-  cliPath = candidates.find((c) => c && fs.existsSync(c)) ?? null;
+  cliPath = tailscaleCliCandidates().find((c) => fs.existsSync(c)) ?? null;
   return cliPath;
+}
+
+/**
+ * The macOS app's binary acts as the CLI only when it looks started from a shell (it
+ * checks TERM/SHLVL); a service has neither and would get "The Tailscale GUI failed to
+ * start". TAILSCALE_BE_CLI asks for the CLI explicitly.
+ */
+export function tailscaleCliEnv(platform: NodeJS.Platform = process.platform, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return platform === 'darwin' ? { ...base, TAILSCALE_BE_CLI: '1' } : base;
 }
 
 function runCli(args: string[], timeoutMs = 6_000): Promise<string> {
   const cli = tailscaleCli();
   if (!cli) return Promise.reject(new Error('Tailscale CLI not found'));
   return new Promise((resolve, reject) => {
-    execFile(cli, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cli, args, { env: tailscaleCliEnv(), windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error((stderr || err.message).trim()));
       else resolve(stdout);
     });

@@ -1,6 +1,6 @@
 {
   "name": "asterism",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Agent-agnostic manager for genuine interactive Codex CLI and Claude Code terminal sessions on local and remote Windows machines over Tailscale.",
   "private": true,
   "type": "module",
@@ -20,7 +20,8 @@
     "test:integration": "vitest run test/integration",
     "test:e2e": "vitest run test/e2e",
     "start": "node dist/daemon/main.js serve",
-    "package": "pwsh -NoProfile -File scripts/package.ps1"
+    "package": "pwsh -NoProfile -File scripts/package.ps1",
+    "package:mac": "node scripts/package-macos.ts"
   },
   "dependencies": {
     "@xterm/addon-serialize": "^0.14.0",

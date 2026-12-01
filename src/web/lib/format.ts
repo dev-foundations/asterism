@@ -5,12 +5,15 @@ export function folderName(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
-/** "C:\Users\me\…\work\WinStudio": keep the drive and the last folders, which say the most. */
+/**
+ * "C:\Users\me\…\work\WinStudio", "/Users/…/work/site": keep the drive (or the first
+ * folder) and the last folders, which say the most.
+ */
 export function shortPath(p: string, max = 64): string {
   if (p.length <= max) return p;
   const sep = p.includes('\\') ? '\\' : '/';
   const parts = p.split(/[\\/]+/).filter(Boolean);
-  const head = parts[0] ?? '';
+  const head = (sep === '/' && p.startsWith('/') ? '/' : '') + (parts[0] ?? '');
   let tail = parts[parts.length - 1] ?? '';
   for (let i = parts.length - 2; i > 0; i--) {
     const next = parts[i] + sep + tail;
@@ -18,6 +21,19 @@ export function shortPath(p: string, max = 64): string {
     tail = next;
   }
   return `${head}${sep}…${sep}${tail}`;
+}
+
+/**
+ * The folders a path goes through, for a breadcrumb: C:\a\b gives C:\, C:\a, C:\a\b;
+ * /a/b (macOS, Linux) gives /, /a, /a/b.
+ */
+export function pathCrumbs(p: string): { name: string; path: string }[] {
+  if (p.includes('\\') || /^[A-Za-z]:/.test(p)) {
+    const parts = p.split(/[\\/]+/).filter(Boolean);
+    return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('\\') + (i === 0 ? '\\' : '') }));
+  }
+  const parts = p.split('/').filter(Boolean);
+  return [{ name: '/', path: '/' }, ...parts.map((name, i) => ({ name, path: '/' + parts.slice(0, i + 1).join('/') }))];
 }
 
 export function timeAgo(ts?: number): string {

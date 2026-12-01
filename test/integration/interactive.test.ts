@@ -1,7 +1,7 @@
-// Interactive sessions: real programs in a real Windows pseudoconsole, driven through
-// the same WebSocket protocol the UI uses.
+// Interactive sessions: real programs in a real pseudoterminal (ConPTY on Windows, a Unix
+// PTY on macOS), driven through the same WebSocket protocol the UI uses.
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { TermClient, createSession, eventually, getSession, http, isAlive, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
 
@@ -146,10 +146,25 @@ describe('interactive sessions', () => {
     c.close();
   });
 
-  test('Windows PowerShell runs interactively: prompt, command, result', async () => {
+  test.skipIf(process.platform === 'win32')('a POSIX shell runs interactively: prompt, command, result', async () => {
     const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
     const c = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
-    await c.waitFor(/PS [A-Z]:\\.*>/, 30_000);
+    await c.waitFor(SHELL_PROMPT, 30_000);
+    c.type('echo $((6*7))\r');
+    await c.waitFor(/^42\s*$/m);
+    // The command line itself must not contain the word being checked for colour.
+    c.type("printf '\\033[32m%s-%s\\033[0m\\n' GREEN TEXT\r");
+    await c.waitFor('GREEN-TEXT');
+    const green = await c.cellOf('GREEN-TEXT');
+    expect(green?.isFgDefault()).toBe(false);
+    c.close();
+    await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+  });
+
+  test.runIf(process.platform === 'win32')('Windows PowerShell runs interactively: prompt, command, result', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
+    const c = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
+    await c.waitFor(SHELL_PROMPT, 30_000);
     c.type('6*7\r');
     await c.waitFor(/^42\s*$/m);
     c.type('Write-Host -ForegroundColor Green "GREEN-TEXT"\r');
@@ -179,7 +194,7 @@ describe('interactive sessions', () => {
     expect(bad.status).toBe(400);
     expect(bad.body.error).toMatch(/Unknown agent/);
     const missing = await http<{ error: string }>(ctx.daemon, 'POST', '/host/v1/sessions', {
-      body: { agentId: 'fixture', cwd: 'Z:\\definitely\\not\\here' },
+      body: { agentId: 'fixture', cwd: process.platform === 'win32' ? 'Z:\\definitely\\not\\here' : '/definitely/not/here' },
     });
     expect(missing.status).toBe(400);
     expect(missing.body.error).toMatch(/does not exist/);

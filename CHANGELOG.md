@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.6.0 — 2026-12-01
+
+- **Macs.** Asterism runs on macOS 13.5 or later on Apple Silicon, and a Mac is added
+  from **Machines → Add machine** like a Windows PC. `Asterism-0.6.0-macos-arm64.tar.gz`
+  installs with `bash install.sh` and no administrator password: the app goes to
+  `~/.local/share/asterism`, settings and logs to `~/Library/Application Support/Asterism`,
+  and a LaunchAgent starts the service at login (and again after a crash). On the Mac
+  itself the UI opens in the browser (`asterism open`).
+- On a Mac, sessions get what a new Terminal window gets: the PATH and the rest of your
+  login shell's settings (`~/.zprofile`, `~/.zshrc`), a UTF-8 locale, and your keychain,
+  so Claude Code starts signed in. Your login shell (zsh) is the built-in shell there, in
+  place of PowerShell and Command Prompt.
+- While a session runs, the Mac does not go to sleep (the display still does), so it
+  stays reachable from the PC you work from; `"keepAwake": false` in `config.json` turns
+  this off.
+- The UI: Mac paths in the folder browser and in shortened paths, a Mac icon in the
+  machine lists, the system's name and version ("macOS 26.7"), and New session switches
+  to an agent the chosen machine has.
+- `npm run package:mac` builds the Mac release on Windows or macOS. The tests run on both.
+- Nothing changes for Windows PCs, and the protocol is the same: 0.5 and 0.6 manage each
+  other. Update the PC you work from to 0.6.0 so its folder browser shows a Mac's paths
+  properly.
+
 ## 0.5.1 — 2026-11-30
 
 - **Archive is a page of its own**, right after Projects in the icon bar: the archived

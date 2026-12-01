@@ -1,6 +1,8 @@
 import { execFile, fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import serializeModule from '@xterm/addon-serialize';
 import unicode11Module from '@xterm/addon-unicode11';
 import xtermHeadless from '@xterm/headless';
@@ -27,6 +29,31 @@ const CLIENT_LAG_LOW = 256 * 1024;
 const ECHO_WINDOW_MS = 350;
 const IDLE_AFTER_MS = 2_500;
 const EPHEMERAL_GRACE_MS = 15_000;
+
+/**
+ * macOS: node-pty starts every session through its `spawn-helper`, which the npm package
+ * ships without the executable bit; every session would then fail with "posix_spawnp
+ * failed". The files belong to the user who runs the service, so fix it in place.
+ */
+export function ensurePtyHelperExecutable(log: Logger): void {
+  if (process.platform !== 'darwin') return;
+  let ptyDir: string;
+  try {
+    ptyDir = path.dirname(createRequire(import.meta.url).resolve('node-pty/package.json'));
+  } catch {
+    return;
+  }
+  for (const helper of [path.join(ptyDir, 'prebuilds', `darwin-${process.arch}`, 'spawn-helper'), path.join(ptyDir, 'build', 'Release', 'spawn-helper')]) {
+    try {
+      const mode = fs.statSync(helper).mode;
+      if ((mode & 0o111) === 0o111) continue;
+      fs.chmodSync(helper, mode | 0o755);
+      log.info('made the terminal helper executable', { file: helper });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('cannot make the terminal helper executable; sessions will not start', { file: helper, error: String(err) });
+    }
+  }
+}
 
 export const MIN_COLS = 20;
 export const MAX_COLS = 500;

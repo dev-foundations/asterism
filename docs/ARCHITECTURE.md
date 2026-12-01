@@ -18,17 +18,18 @@
 
 Every PC runs the same **service** (`asterism serve`, Node.js + TypeScript). It plays two roles:
 
-- **Host** (every PC): owns the sessions on that PC. Each session is a CLI started inside
-  a Windows pseudoconsole through `node-pty`, the terminal layer of VS Code. A headless
-  xterm.js instance mirrors every session's screen in memory.
+- **Host** (every PC or Mac): owns the sessions on that machine. Each session is a CLI
+  started inside a pseudoterminal through `node-pty`, the terminal layer of VS Code
+  (Windows' ConPTY, or a Unix PTY on macOS). A headless xterm.js instance mirrors every
+  session's screen in memory.
 - **Hub** (the PC you sit at): keeps the list of machines, holds a live WebSocket link to
   every host (its own included, over 127.0.0.1), aggregates their state, and serves the UI.
   Terminal sockets from the UI are piped to the right host.
 
 The UI is a React app with one xterm.js instance per open session. The desktop app is a
-thin WebView2 window around the same UI. It exists to hand keyboard shortcuts to the
-terminal, start the service, sign in, flash the taskbar, and match its title bar to the
-UI's theme.
+thin WebView2 window around the same UI (Windows only; a Mac opens the UI in the
+browser). It exists to hand keyboard shortcuts to the terminal, start the service, sign
+in, flash the taskbar, and match its title bar to the UI's theme.
 
 ## Why this shape
 
@@ -38,8 +39,8 @@ UI's theme.
 | Windows' built-in ConPTY, not the bundled `conpty.dll` | The bundled one waits for the terminal to answer a device-attributes query at start-up, so a session started with no viewer attached would hang. The built-in one answers queries itself and passes bell, notification (OSC 9/777) and title sequences through | — |
 | Server-side headless xterm + serialize addon | Reattaching (new window, other PC, after a network drop) gets the *exact* screen, scrollback and modes, including full-screen TUIs, instead of a raw byte replay that can start mid-sequence. VS Code uses the same approach for persistent terminals | Raw ring-buffer replay; repaint by resizing |
 | One service per PC, hub inside the local service | One program to install everywhere. The local machine goes through exactly the same host API path as remote ones, so the remote path is exercised all the time | A separate hub process; the browser talking to every host directly (CORS, tokens in the browser) |
-| The service runs as the signed-in user, started at sign-in | The CLIs keep your PATH, config, logins and credential stores, and Windows security applies as usual | A Windows service as SYSTEM (wrong user profile, needs CreateProcessAsUser and stored credentials) |
-| A fresh-terminal environment per session | Each session gets the persisted Machine and User variables from the registry plus the per-logon system values, as a newly opened Windows Terminal tab would. This drops anything the service happened to inherit (for example `CLAUDECODE=1` or `GIT_EDITOR=true` when it was started from inside Claude Code), and picks up CLIs installed after the service started | Inheriting the service's environment |
+| The service runs as the signed-in user, started at sign-in | The CLIs keep your PATH, config, logins and credential stores, and Windows security applies as usual. On macOS a LaunchAgent in your login session: the login keychain (Claude Code's sign-in) and your privacy settings apply | A Windows service as SYSTEM (wrong user profile, needs CreateProcessAsUser and stored credentials); a macOS LaunchDaemon (no keychain, no login session) |
+| A fresh-terminal environment per session | Each session gets the persisted Machine and User variables from the registry plus the per-logon system values, as a newly opened Windows Terminal tab would. On macOS it gets what the user's login shell exports, as a new Terminal window would: `$SHELL -l -i` is run from a clean environment and prints `env -0` between markers (cached for a minute; launchd alone gives only `/usr/bin:/bin:/usr/sbin:/sbin`). This drops anything the service happened to inherit (for example `CLAUDECODE=1` or `GIT_EDITOR=true` when it was started from inside Claude Code), and picks up CLIs installed after the service started | Inheriting the service's environment |
 | Plain HTTP + WebSocket over Tailscale | WireGuard already encrypts and authenticates the network path; the service adds a per-machine bearer token and an optional Tailscale identity check (see SECURITY.md) | TLS with self-signed certificates; Tailscale Serve |
 
 ## Session lifecycle
@@ -107,15 +108,43 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
   shared between the desktop app and the browser.
 
+## On macOS
+
+The protocol, the hub and the UI are the same on every platform; a Windows hub manages a
+Mac like any PC. What differs on a Mac (`env.ts`, `agents.ts`, `macos.ts`, `install.sh`):
+
+- **Start and stop**: a LaunchAgent with `KeepAlive` only after a failure (so
+  `asterism stop`, which exits cleanly, is not undone) and `ProcessType Interactive`
+  (normal priority for the service and the agents it starts; without it launchd
+  throttles the job). `asterism start` and `stop` go through launchd.
+- **Environment**: the login shell's exports, as above, with a UTF-8 `LANG` when the shell
+  sets none (from the system language, as Terminal does). If the shell fails or takes more
+  than 10 seconds, the service's own environment plus `~/.local/bin`, Homebrew and
+  `/usr/local/bin`, and the shell is tried again after 10 minutes.
+- **Built-in agents**: Claude Code, Codex and the user's login shell (`$SHELL -l`), in
+  place of PowerShell and Command Prompt.
+- **Tailscale**: the CLI is looked up in the usual places as well as on PATH (launchd's
+  PATH has none of them). The app's own binary acts as the CLI only when it thinks a shell
+  started it, so the service sets `TAILSCALE_BE_CLI=1`; without it every identity check
+  fails.
+- **node-pty**: every session starts through node-pty's `spawn-helper`, which the npm
+  package ships without the executable bit; the service fixes it at start-up (and
+  `install.sh` sets it).
+- **Sleep**: while at least one session runs, `caffeinate -i -w <service pid>` keeps the Mac
+  from idle-sleeping, which would drop it off Tailscale (`keepAwake` in `config.json`).
+- **Packaging**: `package-macos.ts` builds the tarball on any OS, with the Unix
+  permissions written into the archive, and ships the official Node.js tarball unpacked
+  only on the Mac by `install.sh`, so its permissions and code signature stay intact.
+
 ## Extending
 
 - **Another CLI agent**: add a profile to `agents` in `config.json` (id, name, command,
   args, env). Nothing in the core is specific to Claude Code or Codex, apart from the
   icons.
-- **Linux / macOS**: node-pty already provides Unix pseudoterminals. What remains is
-  per-platform code in three places: environment composition (`env.ts`: login-shell
-  environment instead of the registry), the autostart unit (systemd user service /
-  launchd agent instead of the scheduled task), and the firewall step. `isTailnetAddress`,
-  the protocol and the UI are platform-neutral.
+- **Linux**: the macOS code paths (login-shell environment, POSIX shells, the tarball
+  and `install.sh`) apply almost as they are. What remains: a systemd user service in
+  place of the LaunchAgent (with `loginctl enable-linger` for a machine nobody logs in
+  to), node-pty binaries built for Linux (node-pty has no Linux prebuilds), and a
+  firewall note. Intel Macs need only a `--x64` package and a test.
 - **Sessions that survive a service restart**: move `SessionManager` into a separate
   long-lived process (the "pty host" pattern) behind the same interface.

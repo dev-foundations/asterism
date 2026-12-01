@@ -82,7 +82,7 @@ export function DashboardPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Dashboard</h1>
-          <p className="page-subtitle">Your Claude Code and Codex sessions across your Windows machines.</p>
+          <p className="page-subtitle">Your Claude Code and Codex sessions across your machines.</p>
         </div>
         <div className="actions">
           <button className="btn primary" onClick={() => showDialog({ kind: 'new-session', target: { kind: 'tab' } })}>
@@ -263,6 +263,7 @@ export function MachinesPage() {
                 .map(([id, label]) => (
                   <button key={id} className={`chip ${os === id ? 'active' : ''}`} onClick={() => setOs(id)}>
                     {id === 'win32' && <WindowsGlyph size={13} color={os === id ? '#fff' : '#3b9cff'} />}
+                    {id === 'darwin' && <OsGlyph platform="darwin" size={13} />}
                     {label}
                   </button>
                 ))}
@@ -620,7 +621,7 @@ export function SettingsPage() {
             <div className="setting-row">
               <div className="text">
                 <div className="label">Theme</div>
-                <div className="desc">System follows the Windows light or dark mode.</div>
+                <div className="desc">System follows the light or dark mode of your computer.</div>
               </div>
               <div className="segmented" role="radiogroup" aria-label="Theme">
                 {(['system', 'light', 'dark'] as const).map((t) => (

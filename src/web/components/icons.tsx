@@ -1,4 +1,4 @@
-import { Bot, SquareTerminal } from 'lucide-react';
+import { Apple, Bot, SquareTerminal } from 'lucide-react';
 
 export function Logo({ size = 30 }: { size?: number }) {
   return (
@@ -65,5 +65,6 @@ export function WindowsGlyph({ size = 16, color = '#3b9cff' }: { size?: number; 
 
 export function OsGlyph({ platform, size = 16 }: { platform?: string; size?: number }) {
   if (!platform || platform === 'win32') return <WindowsGlyph size={size} />;
+  if (platform === 'darwin') return <Apple size={size} color="var(--text-muted)" aria-label="macOS" />;
   return <SquareTerminal size={size} color="var(--text-muted)" />;
 }

@@ -18,6 +18,7 @@ import type { HubState, LocalMachineDetails } from '../shared/protocol.ts';
 import { defaultDataDir, loadConfig } from './config.ts';
 import { APP_VERSION, AlreadyRunningError, startDaemon } from './daemon.ts';
 import { requestJoin } from './join.ts';
+import { startWithLaunchd } from './macos.ts';
 
 const entry = fileURLToPath(import.meta.url);
 const [command = 'help', ...rest] = process.argv.slice(2);
@@ -70,13 +71,16 @@ function openInBrowser(url: string): void {
 async function ensureRunning(): Promise<void> {
   const { base, dir } = local();
   if (await healthy(base)) return;
-  const child = spawn(process.execPath, [...process.execArgv, entry, 'serve'], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    cwd: dir,
-  });
-  child.unref();
+  // macOS: hand it to launchd when install.sh set up the LaunchAgent.
+  if (!startWithLaunchd()) {
+    const child = spawn(process.execPath, [...process.execArgv, entry, 'serve'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      cwd: dir,
+    });
+    child.unref();
+  }
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 250));
     if (await healthy(base)) return;

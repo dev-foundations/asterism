@@ -1,7 +1,7 @@
 // Session persistence: programs keep running with no viewer attached, and a viewer that
 // comes back (directly or through the hub) finds the same process and the same screen.
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
 
@@ -45,19 +45,20 @@ describe('persistence after disconnection', () => {
     second.close();
   });
 
-  test('shell state survives a disconnect: same PowerShell process, same variables', async () => {
+  test('shell state survives a disconnect: same shell process, same variables', async () => {
     const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
     const first = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
-    await first.waitFor(/PS [A-Z]:\\.*>/, 30_000);
-    first.type('$session = "persist-" + (6*7) + "-" + $PID\r');
+    await first.waitFor(SHELL_PROMPT, 30_000);
+    const windows = process.platform === 'win32';
+    first.type(windows ? '$session = "persist-" + (6*7) + "-" + $PID\r' : 'session="persist-$((6*7))-$$"\r');
     await sleep(500);
     first.kill();
     await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 0, 10_000, 'viewer detached');
 
     const second = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
     // The command typed before the disconnect is still on screen.
-    await second.waitFor('$session = "persist-"');
-    second.type('$session\r');
+    await second.waitFor(windows ? '$session = "persist-"' : 'session="persist-');
+    second.type(windows ? '$session\r' : 'echo "$session"\r');
     await second.waitFor(`persist-42-${s.pid}`);
     second.close();
     await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);

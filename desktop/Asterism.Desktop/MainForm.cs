@@ -10,7 +10,7 @@ namespace Asterism.Desktop;
 internal sealed class MainForm : Form
 {
     private const string AppTitle = "Asterism";
-    private const string UserAgentSuffix = " AsterismDesktop/0.5.1";
+    private const string UserAgentSuffix = " AsterismDesktop/0.6.0";
 
     // The page's own colours (src/web/styles.css): background, and the icon bar / tab bar for the caption.
     private static readonly Color DarkBackground = Color.FromArgb(0x0A, 0x0E, 0x18);

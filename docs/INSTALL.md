@@ -1,21 +1,22 @@
 # Installing Asterism
 
-Every Windows PC that should run agents gets the same installation. The PC you sit at
-also shows the UI and manages the others. Remote PCs are reached only through your
-Tailscale network.
+Every Windows PC and Mac that should run agents gets the same installation. The PC you
+sit at also shows the UI and manages the others. Remote machines are reached only
+through your Tailscale network.
 
 ## Requirements
 
 | | |
 |---|---|
 | Windows | 64-bit, with ConPTY: Windows 10 version 1809 or later, Windows 11, Windows Server 2019 or later. **Tested on Windows 11 Pro build 26200 only.** Status signals (bell, notifications, titles) depend on the console host passing them through, which recent builds do |
-| Tailscale | Installed and signed in on every PC that should be managed remotely, with the same Tailscale account by default |
+| macOS | macOS 13.5 or later on Apple Silicon (M1 or later). **Tested on macOS 26.7 only.** No administrator rights needed. See [section 4](#4-install-on-a-mac) |
+| Tailscale | Installed and signed in on every machine that should be managed remotely, with the same Tailscale account by default |
 | Agents | Claude Code and/or Codex CLI installed and signed in as usual (`claude`, `codex` on PATH). Asterism uses your existing installation and login |
-| Desktop app (optional) | .NET 10 Desktop Runtime: `winget install Microsoft.DotNet.DesktopRuntime.10`, and the Microsoft Edge WebView2 Runtime (built into Windows 11). Without them, use the browser UI |
-| Building a release | Node.js 22.18+, npm and PowerShell 7 (`npm run package` runs `pwsh`). The .NET 10 SDK for the desktop app |
+| Desktop app (optional, Windows) | .NET 10 Desktop Runtime: `winget install Microsoft.DotNet.DesktopRuntime.10`, and the Microsoft Edge WebView2 Runtime (built into Windows 11). Without them, use the browser UI |
+| Building a release | Node.js 22.18+, npm and PowerShell 7 (`npm run package` runs `pwsh`). The .NET 10 SDK for the desktop app. `npm run package:mac` needs only Node.js and npm, on Windows or macOS |
 
-The release bundles its own copy of the official Node.js runtime, checksum-verified
-when the release is built, so the PCs you install on need no Node.js.
+Each release bundles its own copy of the official Node.js runtime, checksum-verified
+when the release is built, so the machines you install on need no Node.js.
 
 ## 1. Build the release (once)
 
@@ -23,10 +24,12 @@ In the source folder:
 
 ```powershell
 npm ci
-npm run package
+npm run package          # Windows
+npm run package:mac      # macOS (Apple Silicon); runs on Windows too
 ```
 
-Result: `release\Asterism-<version>-win-x64.zip`.
+Result: `release\Asterism-<version>-win-x64.zip` and
+`release\Asterism-<version>-macos-arm64.tar.gz`.
 
 ## 2. Install on the PC you work from
 
@@ -60,7 +63,7 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.5.1-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.6.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -91,10 +94,66 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
   whether the user is logged on or not" would start the agents without a desktop
   session, and some logins and credential stores behave differently there.
 
+## 4. Install on a Mac
+
+On the Mac, logged in as the user whose CLIs and logins should be used, with the Tailscale
+app running and signed in with the same account as the PC you work from:
+
+1. Check that the agents work in Terminal: run `claude` (and `codex`) once and complete
+   their sign-in. Asterism reuses that login.
+2. In Terminal, download and install the release (replace the version with the latest one
+   on the [releases page](https://github.com/dev-foundations/asterism/releases)):
+   ```bash
+   cd ~/Downloads
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.6.0/Asterism-0.6.0-macos-arm64.tar.gz
+   tar -xzf Asterism-0.6.0-macos-arm64.tar.gz
+   bash Asterism-0.6.0-macos-arm64/install.sh
+   ```
+   No administrator password is needed. A copy downloaded with a browser works too:
+   the installer removes the quarantine mark from what it installs. At the end it prints
+   the name to use on the PC you work from.
+3. On the PC you work from: **Machines → Add machine**, as for a Windows PC.
+
+What the installer does:
+
+- copies the app to `~/.local/share/asterism`, with its own Node.js runtime unpacked from
+  the official release it carries (checksum-verified);
+- keeps settings, tokens and logs in `~/Library/Application Support/Asterism` (readable
+  only by you);
+- adds a LaunchAgent, `~/Library/LaunchAgents/io.github.dev-foundations.asterism.plist`,
+  that starts the service when you log in and again if it crashes. It runs as you, so each
+  CLI gets what a new Terminal window gets: the PATH and settings of your login shell
+  (`~/.zprofile`, `~/.zshrc`), your keychain (where Claude Code keeps its sign-in) and your
+  privacy settings;
+- links the `asterism` command into `~/.local/bin` (Claude Code's installer puts that
+  folder on your PATH; otherwise the installer says so);
+- adds no firewall rule: the service listens for other machines only on the Mac's
+  Tailscale address and checks every caller (see SECURITY.md). If the macOS firewall is
+  on and asks whether "node" may accept incoming connections, click **Allow**.
+
+Options: `--port N`, `--local-only`, `--no-autostart`, `--hub <pc>`, `--force` (do not ask
+before stopping a running service during an update).
+
+On a Mac the UI opens in the browser: `asterism open`. There is no desktop window.
+
+### Keep the Mac available
+
+- The service runs while you are logged in. A locked screen is fine; logging out or
+  restarting stops it until the next login. For an always-on Mac, turn on automatic login
+  (System Settings → Users & Groups; not available with FileVault).
+- A sleeping Mac drops off Tailscale. While at least one session runs, Asterism keeps the
+  Mac from sleeping (the display still turns off). To reach it at any time, also stop it
+  from sleeping on its own in System Settings (Energy, or Battery → Options on a laptop).
+  `"keepAwake": false` in `config.json` turns Asterism's part off.
+- The first time an agent opens a folder in Documents, Desktop or Downloads, macOS may ask
+  on the Mac's screen whether "node" may access it. Until someone answers on the Mac, the
+  agent cannot read that folder; projects elsewhere (for example `~/Projects`) are not
+  affected.
+
 ## Using it
 
 - **New session** (`+` in the tab bar or the sessions panel): pick the agent (Claude
-  Code, Codex CLI, PowerShell, Command Prompt or your own), the project and the folder
+  Code, Codex CLI, PowerShell, Command Prompt or your login shell on a Mac, or your own), the project and the folder
   (Browse lists the remote machine's folders); the machine too when you have more than
   one. The project list offers your existing projects: choosing one fills in its latest
   folder on that machine, and a folder already used by a project selects that project.
@@ -133,8 +192,8 @@ on the remote PC and complete their sign-in. Asterism reuses that login.
     session in the panel does the same.
   - A machine still on Asterism 0.4 or older cannot archive until it is updated; Delete
     works everywhere.
-- **Theme**: Settings → Theme: System (follows Windows), Light or Dark. The desktop
-  window's title bar follows it.
+- **Theme**: Settings → Theme: System (follows the computer's light or dark mode), Light
+  or Dark. The desktop window's title bar follows it.
 - **Copy and paste**: select and press Ctrl+C (or right-click) to copy; Ctrl+V or
   right-click to paste text. Keys such as Alt+V reach the CLI untouched. An agent that
   pastes images reads the clipboard of the machine *it* runs on, as over SSH (not
@@ -158,11 +217,22 @@ Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 `install.ps1` the same way: it removes the old service, sign-in task, Start menu entry,
 PATH entry and firewall rule, and moves its settings, tokens and machines to Asterism.
 
+On a Mac, download the new release and run its `install.sh` the same way. It asks before
+stopping the running service (`--force` does not ask); the sessions on that Mac end and
+show as stopped. Settings, tokens and machines are kept.
+
 ## Uninstall
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Asterism\uninstall.ps1"
 # add -RemoveData to also delete settings, tokens, the machine list and logs
+```
+
+On a Mac:
+
+```bash
+bash ~/.local/share/asterism/uninstall.sh
+# add --remove-data to also delete settings, tokens, the machine list and logs
 ```
 
 ## Command line
@@ -178,6 +248,10 @@ asterism serve          run the service in the foreground (what the sign-in task
 asterism version        print the installed version
 ```
 
+On a Mac, `asterism start` and `stop` go through launchd, so the LaunchAgent keeps
+managing the service; a service you stopped stays stopped until `asterism start` or the
+next login.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -188,7 +262,11 @@ asterism version        print the installed version
 | Agent shows **Not installed** | The CLI is not on the PATH a new terminal gets. Install it, then check with `where claude` in a *new* terminal. Asterism rereads the PATH without a restart |
 | The window says **Sign in** | Open it from the Start menu entry or run `asterism open` |
 | The service does not start, or `asterism` says **config.json is not valid JSON** | A hand edit broke `%LOCALAPPDATA%\Asterism\config.json`; the message gives the position. Fix it, or delete the file to start over with a new identity and tokens (other PCs must pair again). The service never overwrites a file it cannot read |
-| Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log`. Never contains terminal content or tokens |
+| A Mac shows **Offline** | Is the Mac awake and logged in, with Tailscale running? `asterism status` on the Mac. `launchctl print gui/$(id -u)/io.github.dev-foundations.asterism` says whether the LaunchAgent runs; `~/Library/Application Support/Asterism/logs/` holds `daemon.log` and `service.log` |
+| Adding a Mac fails with **whois failed** | Tailscale must be running on the Mac. Asterism uses the Tailscale app's own command-line tool (or `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`) |
+| On a Mac, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new Terminal window does (`~/.zprofile`, `~/.zshrc`). Check `command -v claude` in a *new* Terminal window. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, Homebrew, `/usr/local/bin`) |
+| On a Mac, every session fails with **posix_spawnp failed** | node-pty's helper lost its permissions. The service fixes them when it starts (`asterism stop`, then `asterism start`); reinstalling also does |
+| Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`). Never contains terminal content or tokens |
 
 ## Adding other CLI agents
 

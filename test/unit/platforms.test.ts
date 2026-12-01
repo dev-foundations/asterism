@@ -1,0 +1,194 @@
+// What differs between Windows and macOS (and Linux): where data lives, which environment
+// sessions get, which shells are built in, how the Tailscale CLI is found, and paths in
+// the UI. Platform-dependent logic takes the platform as a parameter, so all of it runs
+// everywhere; the few tests that need a real Mac say so.
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, test } from 'vitest';
+import { builtinAgents } from '../../src/daemon/agents.ts';
+import { defaultDataDir } from '../../src/daemon/config.ts';
+import { composeEnv, fallbackUserPaths, parseShellEnvOutput, readShellEnv } from '../../src/daemon/env.ts';
+import { SleepGuard } from '../../src/daemon/macos.ts';
+import { Logger } from '../../src/daemon/logger.ts';
+import { ensurePtyHelperExecutable } from '../../src/daemon/session.ts';
+import { tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
+import { pathCrumbs, shortPath } from '../../src/web/lib/format.ts';
+import { createTarGz, listTar } from '../../scripts/targz.ts';
+
+const isMac = process.platform === 'darwin';
+const quietLog = new Logger({ console: false, level: 'error' });
+
+describe('data folder', () => {
+  test('per platform, and ASTERISM_HOME wins everywhere', () => {
+    expect(defaultDataDir('win32', { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }, 'C:\\Users\\me')).toBe('C:\\Users\\me\\AppData\\Local\\Asterism');
+    expect(defaultDataDir('darwin', {}, '/Users/me')).toBe('/Users/me/Library/Application Support/Asterism');
+    expect(defaultDataDir('linux', {}, '/home/me')).toBe('/home/me/.local/share/asterism');
+    expect(defaultDataDir('linux', { XDG_DATA_HOME: '/data' }, '/home/me')).toBe('/data/asterism');
+    expect(defaultDataDir('darwin', { ASTERISM_HOME: path.resolve('/tmp/x') }, '/Users/me')).toBe(path.resolve('/tmp/x'));
+  });
+});
+
+describe('session environment on macOS', () => {
+  const service = { HOME: '/Users/me', USER: 'me', LOGNAME: 'me', SHELL: '/bin/zsh', TMPDIR: '/var/folders/x/', PATH: '/usr/bin:/bin:/usr/sbin:/sbin', XPC_SERVICE_NAME: 'asterism' };
+
+  test("the login shell's exports, without the shell's own state or nested-session markers", () => {
+    const shell = {
+      vars: {
+        HOME: '/Users/me',
+        PATH: '/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin',
+        LANG: 'es_ES.UTF-8',
+        HOMEBREW_PREFIX: '/opt/homebrew',
+        PWD: '/Users/me',
+        OLDPWD: '/Users/me',
+        SHLVL: '1',
+        _: '/usr/bin/env',
+        CLAUDECODE: '1',
+        TERM: 'dumb',
+      },
+    };
+    const env = composeEnv(service, null, 'darwin', shell);
+    expect(env.PATH).toBe('/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin');
+    expect(env.HOMEBREW_PREFIX).toBe('/opt/homebrew');
+    expect(env.LANG).toBe('es_ES.UTF-8');
+    for (const gone of ['PWD', 'OLDPWD', 'SHLVL', '_', 'CLAUDECODE', 'XPC_SERVICE_NAME']) expect(env[gone]).toBeUndefined();
+    // Who the user is comes from the service when the shell did not export it.
+    expect(env.USER).toBe('me');
+    expect(env.TMPDIR).toBe('/var/folders/x/');
+    expect(env.TERM).toBe('xterm-256color');
+    expect(env.COLORTERM).toBe('truecolor');
+  });
+
+  test('a UTF-8 locale when the shell sets none: the system language, else en_US', () => {
+    expect(composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin' }, defaultLang: 'es_ES.UTF-8' }).LANG).toBe('es_ES.UTF-8');
+    expect(composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin' } }).LANG).toBe('en_US.UTF-8');
+    expect(composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin', LC_ALL: 'C' } }).LANG).toBeUndefined();
+    expect(composeEnv(service, null, 'linux', { vars: { PATH: '/usr/bin' } }).LANG).toBe('C.UTF-8');
+  });
+
+  test('without the login shell: the usual user folders that exist go first on PATH', () => {
+    const existing = new Set(['/Users/me/.local/bin', '/opt/homebrew/bin']);
+    const env = composeEnv(service, null, 'darwin', null, (d) => existing.has(d));
+    expect(env.PATH).toBe('/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin');
+    expect(fallbackUserPaths('/home/me', 'linux')).not.toContain('/opt/homebrew/bin');
+  });
+
+  test('the probe output is read between its markers, whatever the start-up files print', () => {
+    const out = 'Last login: today\n\x1b[1mwelcome\x1b[0m\n__ASTERISM_ENV__PATH=/a:/b\0MULTI=line1\nline2\0EQ=a=b\0__ASTERISM_ENV__trailing noise';
+    expect(parseShellEnvOutput(out)).toEqual({ PATH: '/a:/b', MULTI: 'line1\nline2', EQ: 'a=b' });
+    expect(parseShellEnvOutput('no markers at all')).toBeNull();
+    expect(parseShellEnvOutput('__ASTERISM_ENV____ASTERISM_ENV__')).toBeNull();
+  });
+
+  test.runIf(process.platform !== 'win32')('the real login shell is read from a clean environment', async () => {
+    const vars = await readShellEnv('/bin/sh', { HOME: os.homedir(), LEAKED_FROM_SERVICE: 'yes' });
+    expect(vars.HOME).toBe(os.homedir());
+    expect(vars.PATH).toContain('/usr/bin');
+    expect(vars.LEAKED_FROM_SERVICE).toBeUndefined();
+  });
+
+  test.runIf(process.platform !== 'win32')('a shell that hangs is given up on', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-hang-'));
+    const hang = path.join(dir, 'hang.sh');
+    fs.writeFileSync(hang, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
+    await expect(readShellEnv(hang, { HOME: dir }, 500)).rejects.toThrow(/did not finish/);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('built-in agents', () => {
+  test('Windows: PowerShell and Command Prompt; macOS: the login shell', () => {
+    expect(builtinAgents('win32').map((a) => a.id)).toEqual(['claude', 'codex', 'pwsh', 'cmd']);
+    const mac = builtinAgents('darwin', '/bin/zsh');
+    expect(mac.map((a) => a.id)).toEqual(['claude', 'codex', 'shell']);
+    expect(mac[2]).toMatchObject({ name: 'zsh', kind: 'shell', command: '/bin/zsh', args: ['-l'] });
+    expect(builtinAgents('linux', '/usr/bin/fish')[2]).toMatchObject({ name: 'fish', command: '/usr/bin/fish' });
+  });
+});
+
+describe('Tailscale CLI', () => {
+  test("macOS: the app's CLI is found without PATH, and is asked to act as a CLI", () => {
+    const mac = tailscaleCliCandidates('darwin', '/usr/bin:/bin');
+    expect(mac).toEqual(['/usr/bin/tailscale', '/bin/tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/Applications/Tailscale.app/Contents/MacOS/Tailscale']);
+    expect(tailscaleCliEnv('darwin', { PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin', TAILSCALE_BE_CLI: '1' });
+    expect(tailscaleCliEnv('win32', { PATH: 'C:\\x' })).toEqual({ PATH: 'C:\\x' });
+  });
+
+  test('Windows: PATH, then Program Files', () => {
+    expect(tailscaleCliCandidates('win32', 'C:\\Tools;;', 'C:\\Program Files')).toEqual(['C:\\Tools\\tailscale.exe', 'C:\\Program Files\\Tailscale\\tailscale.exe']);
+  });
+});
+
+describe('paths in the UI', () => {
+  test('breadcrumbs keep the root: a drive on Windows, / on macOS', () => {
+    expect(pathCrumbs('C:\\Users\\me')).toEqual([
+      { name: 'C:', path: 'C:\\' },
+      { name: 'Users', path: 'C:\\Users' },
+      { name: 'me', path: 'C:\\Users\\me' },
+    ]);
+    expect(pathCrumbs('/Users/me/Projects')).toEqual([
+      { name: '/', path: '/' },
+      { name: 'Users', path: '/Users' },
+      { name: 'me', path: '/Users/me' },
+      { name: 'Projects', path: '/Users/me/Projects' },
+    ]);
+    expect(pathCrumbs('/')).toEqual([{ name: '/', path: '/' }]);
+  });
+
+  test('shortened paths keep the leading slash', () => {
+    const long = '/Users/me/Development/clients/acme/websites/marketing-site-2026/packages/web';
+    const short = shortPath(long, 40);
+    expect(short.startsWith('/Users/…/')).toBe(true);
+    expect(short.endsWith('/web')).toBe(true);
+    expect(short.length).toBeLessThanOrEqual(40);
+    expect(shortPath('C:\\Users\\me\\Development\\clients\\acme\\websites\\marketing-site-2026\\web', 40).startsWith('C:\\…\\')).toBe(true);
+  });
+});
+
+describe('macOS only', () => {
+  test.runIf(isMac)("node-pty's spawn helper is made executable", () => {
+    ensurePtyHelperExecutable(quietLog);
+    const helper = path.join(path.dirname(createRequire(import.meta.url).resolve('node-pty/package.json')), 'prebuilds', `darwin-${process.arch}`, 'spawn-helper');
+    expect(fs.statSync(helper).mode & 0o111).toBe(0o111);
+  });
+
+  test.runIf(isMac)('the Mac stays awake only while sessions run', async () => {
+    const guard = new SleepGuard(quietLog, true);
+    guard.update(1);
+    expect(guard.active).toBe(true);
+    guard.update(2);
+    expect(guard.active).toBe(true);
+    guard.update(0);
+    expect(guard.active).toBe(false);
+    guard.stop();
+  });
+
+  test('elsewhere the guard does nothing', () => {
+    const guard = new SleepGuard(quietLog, false);
+    guard.update(3);
+    expect(guard.active).toBe(false);
+  });
+});
+
+describe('macOS package archive', () => {
+  test('permissions and long paths survive, as macOS tar reads them', () => {
+    const deep = `Asterism-1.0.0-macos-arm64/app/node_modules/${'very-long-package-name/'.repeat(8)}index.js`;
+    const archive = createTarGz([
+      { path: 'Asterism-1.0.0-macos-arm64', type: 'dir', mode: 0o755 },
+      { path: 'Asterism-1.0.0-macos-arm64/install.sh', type: 'file', mode: 0o755, data: Buffer.from('#!/bin/bash\necho hi\n') },
+      { path: 'Asterism-1.0.0-macos-arm64/app/node_modules/@xterm/addon-serialize/lib/addon-serialize.mjs.long-enough-name-to-need-a-prefix.js', type: 'file', mode: 0o644, data: Buffer.from('x') },
+      { path: deep, type: 'file', mode: 0o644, data: Buffer.alloc(1000, 65) },
+    ]);
+    const listed = listTar(archive);
+    expect(listed.map((e) => e.path)).toEqual([
+      'Asterism-1.0.0-macos-arm64',
+      'Asterism-1.0.0-macos-arm64/install.sh',
+      'Asterism-1.0.0-macos-arm64/app/node_modules/@xterm/addon-serialize/lib/addon-serialize.mjs.long-enough-name-to-need-a-prefix.js',
+      deep,
+    ]);
+    expect(listed[0]).toMatchObject({ type: 'dir', mode: 0o755 });
+    expect(listed[1]).toMatchObject({ type: 'file', mode: 0o755, size: 20 });
+    expect(listed[3]).toMatchObject({ mode: 0o644, size: 1000 });
+  });
+});

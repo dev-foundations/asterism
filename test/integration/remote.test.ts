@@ -47,9 +47,10 @@ describe('remote machines', () => {
     expect(add.status).toBe(200);
     expect(add.body.id).toBe(remote.daemon.config.machineId);
     expect(add.body.name).toBe('remote-pc');
+    // Online first; the latency arrives with the first ping, a moment later.
     const online = await eventually(async () => {
       const m = await machine(remote.daemon.config.machineId);
-      return m?.status === 'online' ? m : undefined;
+      return m?.status === 'online' && m.latencyMs !== undefined ? m : undefined;
     });
     expect(online.info?.agents.find((a) => a.id === 'fixture')?.available).toBe(true);
     expect(online.latencyMs).toBeGreaterThanOrEqual(0);

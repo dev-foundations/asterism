@@ -52,9 +52,21 @@ export function windowsBuild(): number {
 
 let osNameCache: string | undefined;
 
-/** Friendly OS name ("Windows 11 Pro"). ProductName still says "Windows 10" on 11, so fix it by build. */
+/**
+ * Friendly OS name ("Windows 11 Pro", "macOS 26.1"). ProductName still says "Windows 10"
+ * on 11, so fix it by build.
+ */
 export function osName(): Promise<string> {
   if (osNameCache) return Promise.resolve(osNameCache);
+  if (process.platform === 'darwin') {
+    return new Promise((resolve) => {
+      execFile('/usr/bin/sw_vers', ['-productVersion'], { timeout: 5_000, encoding: 'utf8' }, (err, stdout) => {
+        const version = !err ? (stdout ?? '').trim() : '';
+        osNameCache = /^\d+(\.\d+)*$/.test(version) ? `macOS ${version}` : 'macOS';
+        resolve(osNameCache);
+      });
+    });
+  }
   if (process.platform !== 'win32') return Promise.resolve((osNameCache = `${os.type()} ${os.release()}`));
   return new Promise((resolve) => {
     execFile(

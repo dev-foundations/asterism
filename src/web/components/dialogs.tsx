@@ -12,7 +12,7 @@ import {
 } from '../../shared/protocol.ts';
 import { api } from '../lib/api.ts';
 import { copyText } from '../lib/desktop.ts';
-import { MACHINE_LABEL, folderName, timeAgo } from '../lib/format.ts';
+import { MACHINE_LABEL, folderName, pathCrumbs, timeAgo } from '../lib/format.ts';
 import {
   closeDialog,
   createSession,
@@ -447,12 +447,9 @@ function FolderBrowser({ machineId, start, onPick }: { machineId: string; start:
     void load(start || undefined);
   }, [machineId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const crumbs = useMemo(() => {
-    if (!listing) return [];
-    const parts = listing.path.split(/[\\/]/).filter(Boolean);
-    const sep = listing.path.includes('\\') ? '\\' : '/';
-    return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join(sep) + (i === 0 && sep === '\\' ? '\\' : '') }));
-  }, [listing]);
+  const crumbs = useMemo(() => (listing ? pathCrumbs(listing.path) : []), [listing]);
+  // macOS and Linux have one root, already the first crumb.
+  const roots = listing?.roots.filter((r) => r !== '/') ?? [];
 
   return (
     <div style={{ display: 'grid', gap: 8 }}>
@@ -473,7 +470,7 @@ function FolderBrowser({ machineId, start, onPick }: { machineId: string; start:
             </span>
           ))}
         </div>
-        {listing?.roots.map((r) => (
+        {roots.map((r) => (
           <button type="button" key={r} className="chip" onClick={() => void load(r)}>
             {r.replace(/\\$/, '')}
           </button>

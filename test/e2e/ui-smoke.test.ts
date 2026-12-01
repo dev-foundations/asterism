@@ -404,8 +404,9 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
   });
 
   test('with two machines, New session asks which one and remembers the choice', async () => {
-    // A second machine: another service on this computer, added with its pairing code.
-    remote = await startTestDaemon({ remoteListener: true });
+    // A second machine: another service on this computer, added with its pairing code. It lacks
+    // the test shell, as a Mac lacks PowerShell.
+    remote = await startTestDaemon({ remoteListener: true, shell: { id: 'ps', name: 'Missing shell', kind: 'shell', command: 'asterism-test-no-such-shell' } });
     const second = remote;
     const remoteId = second.daemon.config.machineId;
     const localId = ctx.daemon.config.machineId;
@@ -450,6 +451,15 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     await page.waitForSelector('#ns-machine');
     expect(await page.inputValue('#ns-machine')).toBe(remoteId);
     expect(await page.inputValue('#ns-folder')).toBe(second.workDir);
+
+    // An agent picked on one machine that the other lacks: switching machines picks one it
+    // has (the one used last) instead of offering a session that cannot start.
+    await page.selectOption('#ns-machine', localId);
+    await page.click('.agent-chip[data-agent="ps"]');
+    await page.waitForSelector('.agent-chip[data-agent="ps"][aria-checked="true"]');
+    await page.selectOption('#ns-machine', remoteId);
+    await page.waitForSelector('.agent-chip[data-agent="ps"][disabled]');
+    await page.waitForSelector('.agent-chip[data-agent="fixture"][aria-checked="true"]');
     await page.keyboard.press('Escape');
     await page.waitForSelector('.modal', { state: 'detached' });
   });

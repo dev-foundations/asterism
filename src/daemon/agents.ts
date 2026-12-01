@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentInfo, AgentKind } from '../shared/protocol.ts';
 import type { CustomAgentConfig } from './config.ts';
-import type { Env } from './env.ts';
+import { loginShell, type Env } from './env.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
 
@@ -22,13 +22,24 @@ export interface AgentProfile {
 /**
  * Built-in profiles. Each one launches the CLI exactly as the user would type it in a
  * terminal: no headless flags, no wrappers, the user's own installation and config.
+ * Windows offers PowerShell and Command Prompt; macOS and Linux the user's login shell
+ * (zsh, bash…), started as a login shell like a new Terminal window.
  */
-export const BUILTIN_AGENTS: AgentProfile[] = [
-  { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [] },
-  { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [] },
-  { id: 'pwsh', name: 'PowerShell', vendor: 'Microsoft', kind: 'shell', command: 'pwsh', args: ['-NoLogo'], fallbackCommands: ['powershell'] },
-  { id: 'cmd', name: 'Command Prompt', vendor: 'Microsoft', kind: 'shell', command: 'cmd', args: [] },
-];
+export function builtinAgents(platform: NodeJS.Platform = process.platform, shell = platform === 'win32' ? '' : loginShell(platform)): AgentProfile[] {
+  const agents: AgentProfile[] = [
+    { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [] },
+    { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [] },
+  ];
+  if (platform === 'win32') {
+    agents.push(
+      { id: 'pwsh', name: 'PowerShell', vendor: 'Microsoft', kind: 'shell', command: 'pwsh', args: ['-NoLogo'], fallbackCommands: ['powershell'] },
+      { id: 'cmd', name: 'Command Prompt', vendor: 'Microsoft', kind: 'shell', command: 'cmd', args: [] },
+    );
+  } else {
+    agents.push({ id: 'shell', name: path.posix.basename(shell) || 'Shell', kind: 'shell', command: shell, args: ['-l'] });
+  }
+  return agents;
+}
 
 export interface LaunchSpec {
   file: string;
@@ -123,9 +134,9 @@ export class AgentRegistry {
   private readonly versions = new Map<string, { mtimeMs: number; version?: string; pending?: Promise<string | undefined> }>();
   private readonly log: Logger;
 
-  constructor(custom: CustomAgentConfig[], log: Logger) {
+  constructor(custom: CustomAgentConfig[], log: Logger, builtins: AgentProfile[] = builtinAgents()) {
     this.log = log;
-    const merged = new Map<string, AgentProfile>(BUILTIN_AGENTS.map((a) => [a.id, { ...a }]));
+    const merged = new Map<string, AgentProfile>(builtins.map((a) => [a.id, { ...a }]));
     for (const c of custom) {
       const base = merged.get(c.id);
       merged.set(c.id, {

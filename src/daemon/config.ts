@@ -35,14 +35,21 @@ export interface DaemonConfig {
     scrollback: number;
     snapshotScrollback: number;
   };
+  /** macOS: keep the Mac from idle-sleeping while at least one session runs. */
+  keepAwake: boolean;
   /** Extra agents or overrides of the built-in ones (matched by id). */
   agents: CustomAgentConfig[];
 }
 
-export function defaultDataDir(): string {
-  if (process.env.ASTERISM_HOME) return path.resolve(process.env.ASTERISM_HOME);
-  const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
-  return path.join(base, 'Asterism');
+/**
+ * Settings, tokens and logs: %LOCALAPPDATA%\Asterism on Windows,
+ * ~/Library/Application Support/Asterism on macOS, $XDG_DATA_HOME/asterism elsewhere.
+ */
+export function defaultDataDir(platform: NodeJS.Platform = process.platform, env: Record<string, string | undefined> = process.env, home = os.homedir()): string {
+  if (env.ASTERISM_HOME) return path.resolve(env.ASTERISM_HOME);
+  if (platform === 'win32') return path.win32.join(env.LOCALAPPDATA ?? path.win32.join(home, 'AppData', 'Local'), 'Asterism');
+  if (platform === 'darwin') return path.posix.join(home, 'Library', 'Application Support', 'Asterism');
+  return path.posix.join(env.XDG_DATA_HOME || path.posix.join(home, '.local', 'share'), 'asterism');
 }
 
 export function newToken(): string {
@@ -109,6 +116,7 @@ export function loadConfig(dir: string): DaemonConfig {
       scrollback: clampInt(raw.terminal?.scrollback, 500, 50_000, 5_000),
       snapshotScrollback: clampInt(raw.terminal?.snapshotScrollback, 100, 50_000, 3_000),
     },
+    keepAwake: typeof raw.keepAwake === 'boolean' ? raw.keepAwake : true,
     agents: Array.isArray(raw.agents) ? raw.agents.filter(isCustomAgent) : [],
   };
   if (JSON.stringify(cfg) !== JSON.stringify(raw)) writeJsonAtomic(file, cfg);

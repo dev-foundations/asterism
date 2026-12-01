@@ -24,16 +24,19 @@ uses like a password for that machine.
 | Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
 | Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1` and `POST /hub/v1/join` (never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`) |
 
-Nothing listens on the LAN or public interfaces. The installer's firewall rule admits the
-port only from `100.64.0.0/10`, and only for the bundled `node.exe`. Tailscale ACLs can
-narrow it further.
+Nothing listens on the LAN or public interfaces. On Windows the installer's firewall rule
+admits the port only from `100.64.0.0/10`, and only for the bundled `node.exe`. On a Mac
+`install.sh` adds no firewall rule: the remote listener is bound to the Tailscale address
+alone, and every caller is checked as below (if the macOS firewall is on, it asks once
+whether `node` may accept incoming connections). Tailscale ACLs can narrow it further.
 
 ## Controls
 
 **Local UI**
 - A random 256-bit `uiToken` (in `config.json`) is exchanged once at
   `/auth/login?token=…` for an `HttpOnly; SameSite=Strict` cookie. The desktop app and
-  `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`.
+  `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`
+  (on a Mac, the data folder is created readable by you only, and its JSON files too).
 - Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, which defeats
   DNS-rebinding pages.
 - WebSocket upgrades and state-changing requests must come from the UI's own origin.
@@ -56,7 +59,7 @@ narrow it further.
   Tailscale listener for access (`POST /access/v1`). The machine hands over its host token
   only after the identity check above (never with `identityCheck: off`), so in practice
   the token protects against everything except your own Tailscale devices.
-- **Joining** (`asterism join <hub>`, `install.ps1 -Hub`): the machine sends its own port and
+- **Joining** (`asterism join <hub>`, `install.ps1 -Hub`, `install.sh --hub`): the machine sends its own port and
   host token to the hub's Tailscale listener. The hub accepts it only after the identity
   check above (never with `identityCheck: off`), then connects back to the address the
   request came from, so a caller can only register itself, never point the hub elsewhere.
@@ -64,7 +67,8 @@ narrow it further.
 
 **Process**
 - Runs as the signed-in user with a standard (non-elevated) token; there is no SYSTEM
-  service.
+  service. On a Mac it is a LaunchAgent in your login session, and `install.sh` never asks
+  for an administrator password.
 - Each session gets a fresh-terminal environment and never inherits variables from the
   process that started the service.
 - The folder browser lists folder names only, and only for authenticated callers, who
@@ -72,7 +76,8 @@ narrow it further.
 
 ## Files
 
-`%LOCALAPPDATA%\Asterism\` (readable only by you and administrators):
+`%LOCALAPPDATA%\Asterism\` on Windows, `~/Library/Application Support/Asterism/` on a Mac
+(readable only by you, and on Windows by administrators):
 
 | File | Contains |
 |---|---|
@@ -82,8 +87,9 @@ narrow it further.
 | `workspace.json` | Tabs and split layout |
 | `daemon.json` | How to restart the service (used by the desktop app) |
 | `logs/daemon.log` | Lifecycle and connection events (never terminal content or tokens) |
-| `webview2/` | The desktop window's browser profile (holds the session cookie) |
-| `desktop.json` | The desktop window's size and position |
+| `logs/service.log` | Mac only: errors the service printed, as launchd captured them |
+| `webview2/` | Windows only: the desktop window's browser profile (holds the session cookie) |
+| `desktop.json` | Windows only: the desktop window's size and position |
 
 ## If something leaks
 
