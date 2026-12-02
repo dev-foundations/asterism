@@ -19,12 +19,14 @@ import {
   type HostFeature,
   type HostInfo,
   type OsInfo,
+  type ResolveFileRequest,
   type SessionInfo,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
 import type { AgentRegistry } from './agents.ts';
 import type { DaemonConfig } from './config.ts';
 import type { EnvProvider } from './env.ts';
+import { resolveFile, serveFile } from './files.ts';
 import { HttpError, Router, readJsonBody, rejectUpgrade } from './http.ts';
 import type { Logger } from './logger.ts';
 import type { Session, SessionClient } from './session.ts';
@@ -43,7 +45,7 @@ export interface HostApiDeps {
 
 const MAX_INPUT_CHARS = 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
-const FEATURES: HostFeature[] = ['archive'];
+const FEATURES: HostFeature[] = ['archive', 'files'];
 
 export function windowsBuild(): number {
   const m = /^\d+\.\d+\.(\d+)/.exec(os.release());
@@ -153,7 +155,11 @@ export function createHostApi(deps: HostApiDeps) {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end(body);
     })
-    .add('GET', '/host/v1/fs', ({ url }) => listDirectory(url.searchParams.get('path')));
+    .add('GET', '/host/v1/fs', ({ url }) => listDirectory(url.searchParams.get('path')))
+    // Previews: which file a terminal link means, then that file and its folder, read-only.
+    .add('POST', '/host/v1/files/resolve', async ({ req }) => resolveFile((await readJsonBody<ResolveFileRequest>(req)).candidates))
+    .add('GET', '/host/v1/files', ({ req, res, url }) => serveFile(req, res, url))
+    .add('HEAD', '/host/v1/files', ({ req, res, url }) => serveFile(req, res, url));
 
   // ------------------------------------------------------------------ websockets
 

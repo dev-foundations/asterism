@@ -1,7 +1,7 @@
 import { Loader2, RefreshCw, Unplug } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { matchShortcut } from '../lib/shortcuts.ts';
-import { focusPane, hasNeighbor, machineById, toast, useStore, zoomTerminal } from '../lib/store.ts';
+import { focusPane, hasNeighbor, machineById, openPreview, toast, useStore, zoomTerminal } from '../lib/store.ts';
 import { controllerFor, parking, type ControllerHooks } from '../lib/terminal.ts';
 import { locate, refKey, type SessionRef } from '../lib/workspace.ts';
 
@@ -15,6 +15,7 @@ const hooks: ControllerHooks = {
     if (found) focusPane(found.tab.id, found.pane.id);
   },
   onClipboardError: () => toast({ kind: 'info', title: 'Clipboard access was blocked', text: 'Paste with Ctrl+V instead.' }, 4_000),
+  onFileLink: (ref, candidates) => void openPreview(ref.machineId, candidates, ref),
 };
 
 /** Hosts the live terminal of one session; the terminal itself outlives this component. */

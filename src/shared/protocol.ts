@@ -44,9 +44,10 @@ export interface OsInfo {
 
 /**
  * What a host can do beyond protocol 1, so a hub can manage machines on older versions:
- * `archive` = POST sessions/:id/archive and /restore (0.5.0 and later).
+ * `archive` = POST sessions/:id/archive and /restore (0.5.0 and later);
+ * `files` = GET /host/v1/files and POST /host/v1/files/resolve, for previews (0.7.0 and later).
  */
-export type HostFeature = 'archive';
+export type HostFeature = 'archive' | 'files';
 
 export interface HostInfo {
   app: typeof APP_ID;
@@ -132,6 +133,64 @@ export interface UpdateSessionRequest {
 export interface FsEntry {
   name: string;
   path: string;
+}
+
+// ---------------------------------------------------------------- previews
+
+/** POST /host/v1/files/resolve: the longest candidate that is an existing file wins. */
+export interface ResolveFileRequest {
+  /** Absolute paths or file:/// URLs, as printed in a terminal. */
+  candidates: string[];
+}
+
+export interface ResolvedFile {
+  /** Canonical absolute path of the file. */
+  path: string;
+  /** Its folder (canonical), which a preview may read from. */
+  folder: string;
+  name: string;
+  size: number;
+  modified: number;
+  /**
+   * `folder`: the page may load the other files of its folder (not hidden ones).
+   * `file`: only this file, for broad folders such as the home folder, a drive root,
+   * Desktop, Documents or Downloads, or a folder inside a hidden one.
+   */
+  scope: 'folder' | 'file';
+}
+
+/** POST /api/machines/:mid/previews */
+export interface PreviewRequest {
+  candidates: string[];
+}
+
+export type PreviewKind = 'html' | 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'other';
+
+export interface PreviewInfo {
+  machineId: string;
+  path: string;
+  name: string;
+  kind: PreviewKind;
+  size: number;
+  /** http://p<label>.localhost:<port>/<name>: its own site, so the page never gets the UI's sign-in. */
+  url: string;
+  scope: ResolvedFile['scope'];
+}
+
+const PREVIEW_KINDS: Record<string, PreviewKind> = {
+  html: 'html', htm: 'html', xhtml: 'html', svg: 'image',
+  png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', avif: 'image', bmp: 'image', ico: 'image',
+  mp4: 'video', m4v: 'video', webm: 'video', mov: 'video', ogv: 'video',
+  mp3: 'audio', wav: 'audio', ogg: 'audio', oga: 'audio', m4a: 'audio', aac: 'audio', flac: 'audio', opus: 'audio',
+  pdf: 'pdf',
+  txt: 'text', md: 'text', markdown: 'text', log: 'text', csv: 'text', json: 'text', jsonl: 'text', yaml: 'text', yml: 'text', toml: 'text',
+  xml: 'text', ini: 'text', srt: 'text', vtt: 'text', css: 'text', js: 'text', mjs: 'text', cjs: 'text', ts: 'text', tsx: 'text',
+  jsx: 'text', py: 'text', rs: 'text', go: 'text', java: 'text', cs: 'text', c: 'text', h: 'text', cpp: 'text', sh: 'text', ps1: 'text',
+};
+
+export function previewKind(name: string): PreviewKind {
+  const m = /\.([A-Za-z0-9]+)$/.exec(name);
+  return (m && PREVIEW_KINDS[m[1]!.toLowerCase()]) || 'other';
 }
 
 export interface FsListResponse {

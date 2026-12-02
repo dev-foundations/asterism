@@ -63,7 +63,7 @@ before stopping a running service during an update).
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.6.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.7.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -105,9 +105,9 @@ app running and signed in with the same account as the PC you work from:
    on the [releases page](https://github.com/dev-foundations/asterism/releases)):
    ```bash
    cd ~/Downloads
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.6.0/Asterism-0.6.0-macos-arm64.tar.gz
-   tar -xzf Asterism-0.6.0-macos-arm64.tar.gz
-   bash Asterism-0.6.0-macos-arm64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.7.0/Asterism-0.7.0-macos-arm64.tar.gz
+   tar -xzf Asterism-0.7.0-macos-arm64.tar.gz
+   bash Asterism-0.7.0-macos-arm64/install.sh
    ```
    No administrator password is needed. A copy downloaded with a browser works too:
    the installer removes the quarantine mark from what it installs. At the end it prints
@@ -192,6 +192,15 @@ On a Mac the UI opens in the browser: `asterism open`. There is no desktop windo
     session in the panel does the same.
   - A machine still on Asterism 0.4 or older cannot archive until it is updated; Delete
     works everywhere.
+- **Files from a session**: a path or `file:///` link an agent prints is underlined when
+  you point at it; click it to see the file in a pane beside the terminal, read from the
+  machine the session runs on. Pages (with the images, videos and scripts in their
+  folder), images, video and audio (with seeking), PDFs and text are shown; other files
+  download. The terminal keeps the keyboard, so you can ask the agent for a change and
+  click the link again to see it. A link the agent split over several lines works too.
+  The pane's buttons reload it, open it in your browser (the same page, as on the
+  machine), copy the path, maximise or close it. Each session has one preview pane: its
+  next file replaces the last one. The machine must run Asterism 0.7.0 or later.
 - **Theme**: Settings → Theme: System (follows the computer's light or dark mode), Light
   or Dark. The desktop window's title bar follows it.
 - **Copy and paste**: select and press Ctrl+C (or right-click) to copy; Ctrl+V or
@@ -259,6 +268,8 @@ next login.
 | Machine shows **Offline** | Is the remote PC on and signed in? `tailscale status` on both. Is the service running there (`asterism status`)? Does the firewall rule exist (`Get-NetFirewallRule -DisplayName 'Asterism (Tailscale only)'`)? If the administrator prompt was declined during install, re-run `install.ps1 -Force` from the extracted release folder and approve it. That also removes *block* rules Windows adds when someone clicks Cancel on a firewall alert for "Node.js JavaScript Runtime"; those would otherwise override the allow rule |
 | Machine shows **Access denied** | The token changed (`asterism rotate-token`, reinstall with removed data): pair again, or paste the new token in the machine's details. The error also explains a Tailscale identity refusal. See `tailscale.identityCheck` in SECURITY.md |
 | "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`) |
+| A file link says **Previews are not available right now** | Previews use the next port (7421) on this computer only, and another program has it. `daemon.log` says so; Asterism retries every 30 seconds. To move them, set `"previewPort"` in `config.json` and restart the service |
+| On a Mac, a file says **macOS did not let Asterism read this folder** | Documents, Desktop and Downloads need your permission: on the Mac, allow `node` in System Settings → Privacy & Security → Files and Folders (or Full Disk Access), then click Try again |
 | Agent shows **Not installed** | The CLI is not on the PATH a new terminal gets. Install it, then check with `where claude` in a *new* terminal. Asterism rereads the PATH without a restart |
 | The window says **Sign in** | Open it from the Start menu entry or run `asterism open` |
 | The service does not start, or `asterism` says **config.json is not valid JSON** | A hand edit broke `%LOCALAPPDATA%\Asterism\config.json`; the message gives the position. Fix it, or delete the file to start over with a new identity and tokens (other PCs must pair again). The service never overwrites a file it cannot read |

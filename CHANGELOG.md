@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 — unreleased
+
+- **See the files your agents make, from the PC you work at.** A path or `file:///` link
+  in a session's terminal is clickable: the file opens in a pane beside the terminal, read
+  from the machine the session runs on. Pages load the images, videos, scripts and fonts
+  of their folder, and keep their saved settings; images, video and audio (with seeking),
+  PDFs and text show as well, and other files download. The terminal keeps the keyboard.
+  **Open in browser** shows the same page in your browser, as if you were at that machine.
+- Links that Claude Code or Codex split over several lines (they wrap long paths
+  themselves) are joined, and the machine says which path exists.
+- Each preview runs on its own site (`p<label>.localhost:7421`, this computer only), so a
+  page never gets Asterism's sign-in. Hidden files, links out of the folder and, for broad
+  folders such as the home folder or Desktop, the files next to the page are never served.
+  See SECURITY.md.
+- Desktop window: a page can open your browser only when you click a link in it (WebView2
+  has no popup blocker), and the window's messages are accepted only from Asterism's own pages.
+- A machine on 0.6 or older is managed as before; showing its files needs 0.7.0 there.
+
 ## 0.6.0 — 2026-12-01
 
 - **Macs.** Asterism runs on macOS 13.5 or later on Apple Silicon, and a Mac is added

@@ -1,6 +1,6 @@
 import { Archive, Columns2, Ellipsis, Folder, Maximize2, Minimize2, PanelLeft, PanelRight, Play, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react';
 import { Fragment, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
-import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
+import { previewKind, type MachineView, type SessionInfo } from '../../shared/protocol.ts';
 import { exitLabel, folderName, shortPath } from '../lib/format.ts';
 import { togglePanel, useLayout, useNarrow } from '../lib/layout.ts';
 import {
@@ -27,6 +27,7 @@ import {
 import { beginLayoutDrag, endLayoutDrag } from '../lib/terminal.ts';
 import { findLeaf, leaves, locate, type PaneLeaf, type PaneNode, type PaneSplit, type Tab } from '../lib/workspace.ts';
 import { AgentMark, OsGlyph } from './icons.tsx';
+import { KindIcon, PreviewPane } from './PreviewPane.tsx';
 import { sessionMenuItems } from './sessionMenu.tsx';
 import { TerminalView } from './TerminalView.tsx';
 import { Empty, SessionDot, SessionPill, useMenu, type MenuItem } from './ui.tsx';
@@ -104,6 +105,7 @@ function TabBar() {
           const panes = leaves(tab.root);
           const active = findLeaf(tab.root, tab.activePaneId);
           const session = sessionByRef(active?.ref, machines);
+          const file = active?.preview ? (active.preview.path.split(/[\\/]/).pop() ?? active.preview.path) : undefined;
           const attention = panes.some((p) => sessionByRef(p.ref, machines)?.attention);
           const selected = tab.id === activeTabId;
           return (
@@ -122,10 +124,16 @@ function TabBar() {
               }}
               onKeyDown={(e) => onKeyDown(e, tab)}
               onContextMenu={(e) => menu.open(e, tabMenu(tab))}
-              title={session ? `${session.name} — ${session.cwd}` : 'Empty tab'}
+              title={session ? `${session.name} — ${session.cwd}` : file ? active!.preview!.path : 'Empty tab'}
             >
-              {session ? <AgentMark agentId={session.agentId} kind={session.agentKind} size={14} /> : <SquareTerminal size={14} />}
-              <span className="label">{session?.name ?? 'New tab'}</span>
+              {session ? (
+                <AgentMark agentId={session.agentId} kind={session.agentKind} size={14} />
+              ) : file ? (
+                <KindIcon kind={previewKind(file)} size={14} />
+              ) : (
+                <SquareTerminal size={14} />
+              )}
+              <span className="label">{session?.name ?? file ?? 'New tab'}</span>
               {panes.length > 1 && (
                 <span className="tab-count" title={`${panes.length} panes`}>
                   {panes.length}
@@ -281,6 +289,7 @@ function PaneView({ tab, pane, split }: { tab: Tab; pane: PaneLeaf; split: boole
   const machine = pane.ref ? machineById(pane.ref.machineId, machines) : undefined;
   const activate = () => focusPane(tab.id, pane.id);
   const cls = `pane ${focused ? 'focused' : ''} ${split ? 'in-split' : ''}`;
+  if (pane.preview) return <PreviewPane tab={tab} pane={pane} split={split} />;
   if (!pane.ref) {
     return (
       <div className={cls} data-pane-id={pane.id} onMouseDown={activate}>

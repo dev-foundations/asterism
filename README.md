@@ -28,6 +28,11 @@ never types for the agent.
   left and a details panel on the right (session details, what needs you, recent
   activity) can be resized or hidden. Also a dashboard with a preview, a machines table,
   a projects view and the archive. Light and dark themes; System by default.
+- **Files from your machines**: click a path or `file:///` link an agent prints, and the
+  file opens in a pane beside its terminal, read from the machine the agent runs on:
+  pages with their images, videos and scripts, images, video and audio (with seeking),
+  PDFs and text. **Open in browser** shows the same page as if you were at that machine.
+  Each preview runs on its own site, away from Asterism's sign-in.
 - **Persistence**: sessions belong to the background service on their machine. Closing
   the window, losing Wi-Fi or a remote link drop never stops them. Reattaching shows the
   exact current screen and scrollback.
@@ -45,8 +50,8 @@ Build the releases once, then install them on every machine:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.6.0-win-x64.zip
-npm run package:mac      # -> release\Asterism-0.6.0-macos-arm64.tar.gz (builds on Windows too)
+npm run package          # -> release\Asterism-0.7.0-win-x64.zip
+npm run package:mac      # -> release\Asterism-0.7.0-macos-arm64.tar.gz (builds on Windows too)
 ```
 
 On each Windows PC, unzip the release and run:
@@ -58,8 +63,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 On each Mac (Apple Silicon, macOS 13.5 or later), in Terminal:
 
 ```bash
-tar -xzf Asterism-0.6.0-macos-arm64.tar.gz
-bash Asterism-0.6.0-macos-arm64/install.sh
+tar -xzf Asterism-0.7.0-macos-arm64.tar.gz
+bash Asterism-0.7.0-macos-arm64/install.sh
 ```
 
 The PC you work from then shows everything under **Start → Asterism**. Install it the
@@ -127,3 +132,5 @@ docs/                    INSTALL, ARCHITECTURE, SECURITY
   Server 2019+ and macOS 13.5 to 15 should work but have not been tried.
 - Pasting images into an agent reads the clipboard of the machine the agent runs on, as
   over SSH (not verified yet).
+- Previews show files, not running web servers: a page an agent serves with `npm run dev`
+  on another machine is not reachable from here yet. Markdown shows as plain text.

@@ -6,10 +6,20 @@ export interface SessionRef {
   sessionId: string;
 }
 
+/** A file shown in a pane: a file on a machine, usually opened from a session's terminal. */
+export interface PreviewRef {
+  machineId: string;
+  path: string;
+  /** The session it was opened from: its next file replaces this one instead of opening another pane. */
+  forSession?: SessionRef;
+}
+
 export interface PaneLeaf {
   type: 'pane';
   id: string;
+  /** A pane shows a session, a file, or nothing. */
   ref?: SessionRef;
+  preview?: PreviewRef;
 }
 
 export interface PaneSplit {
@@ -43,6 +53,14 @@ export const sameRef = (a?: SessionRef, b?: SessionRef) => !!a && !!b && a.machi
 
 export function newPane(ref?: SessionRef): PaneLeaf {
   return { type: 'pane', id: uid(), ref };
+}
+
+export function newPreviewPane(preview: PreviewRef): PaneLeaf {
+  return { type: 'pane', id: uid(), preview };
+}
+
+export function previewKey(p: Pick<PreviewRef, 'machineId' | 'path'>): string {
+  return `${p.machineId}|${p.path}`;
 }
 
 export function newTab(ref?: SessionRef): Tab {
@@ -168,7 +186,14 @@ export function sanitizeWorkspace(raw: unknown): WorkspaceData {
   const okNode = (n: unknown, depth: number): n is PaneNode => {
     const node = n as PaneNode;
     if (!node || typeof node.id !== 'string' || depth > 8) return false;
-    if (node.type === 'pane') return !node.ref || (typeof node.ref.machineId === 'string' && typeof node.ref.sessionId === 'string');
+    if (node.type === 'pane') {
+      const okRef = (r: SessionRef | undefined) => !r || (typeof r.machineId === 'string' && typeof r.sessionId === 'string');
+      const p = node.preview;
+      const okPreview = !p || (typeof p.machineId === 'string' && typeof p.path === 'string' && p.path.length <= 4096 && okRef(p.forSession));
+      // One thing per pane: a session wins over a file.
+      if (node.ref && p) delete node.preview;
+      return okRef(node.ref) && okPreview;
+    }
     return (
       node.type === 'split' &&
       (node.dir === 'row' || node.dir === 'column') &&

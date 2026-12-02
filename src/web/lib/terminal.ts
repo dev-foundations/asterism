@@ -7,6 +7,7 @@ import { Terminal } from '@xterm/xterm';
 import type { AttachClientMessage, AttachServerMessage, SessionInfo } from '../../shared/protocol.ts';
 import { attachPath, wsUrl } from './api.ts';
 import { copyText, openExternal } from './desktop.ts';
+import { fileLinkProvider } from './fileLinks.ts';
 import { TERMINAL_THEMES, type Settings } from './settings.ts';
 import { refKey, type SessionRef } from './workspace.ts';
 
@@ -29,6 +30,8 @@ export interface ControllerHooks {
   onZoom(delta: number): void;
   onFocus(ref: SessionRef): void;
   onClipboardError(): void;
+  /** A file link or path was clicked: preview the first candidate that exists on the session's machine. */
+  onFileLink(ref: SessionRef, candidates: string[]): void;
 }
 
 /**
@@ -69,13 +72,14 @@ export class TerminalController {
       cursorBlink: settings.cursorBlink,
       scrollback: 5_000,
       theme: TERMINAL_THEMES[settings.terminalTheme],
-      // Leave hyperlinks (OSC 8) to us so they open in the real browser.
-      linkHandler: { activate: (_ev, uri) => openExternal(uri), allowNonHttpProtocols: false },
+      // Hyperlinks (OSC 8): web links open in the real browser, file links in a preview.
+      linkHandler: { activate: (_ev, uri) => this.openLink(uri), allowNonHttpProtocols: true },
     });
     this.term.loadAddon(this.fitAddon);
     this.term.loadAddon(new Unicode11Addon());
     this.term.unicode.activeVersion = '11';
     this.term.loadAddon(new WebLinksAddon((_ev, uri) => openExternal(uri)));
+    this.term.registerLinkProvider(fileLinkProvider(this.term, (candidates) => this.hooks.onFileLink(this.ref, candidates)));
     this.term.onData((data) => this.sendInput(data));
     this.term.onBinary((data) => this.sendInput(data));
     this.term.attachCustomKeyEventHandler((ev) => this.onKey(ev));
@@ -91,6 +95,11 @@ export class TerminalController {
       { passive: false, capture: true },
     );
     this.connect();
+  }
+
+  private openLink(uri: string): void {
+    if (/^file:/i.test(uri)) this.hooks.onFileLink(this.ref, [uri]);
+    else openExternal(uri);
   }
 
   // ------------------------------------------------------------------ store plumbing
@@ -383,12 +392,12 @@ export function endLayoutDrag(): void {
 declare global {
   interface Window {
     /** Read-only view of the open terminals (state and text), for automated UI tests. */
-    __asterismTerminals?: () => { key: string; state: LinkState; cols: number; rows: number; text: string }[];
+    __asterismTerminals?: () => { key: string; state: LinkState; cols: number; rows: number; viewportY: number; text: string }[];
   }
 }
 
 window.__asterismTerminals = () =>
-  [...controllers.values()].map((c) => ({ key: c.key, state: c.getSnapshot().state, cols: c.term.cols, rows: c.term.rows, text: c.bufferText() }));
+  [...controllers.values()].map((c) => ({ key: c.key, state: c.getSnapshot().state, cols: c.term.cols, rows: c.term.rows, viewportY: c.term.buffer.active.viewportY, text: c.bufferText() }));
 
 /** Hidden container that keeps unmounted terminals alive (rendering pauses, data keeps flowing). */
 export function parking(): HTMLDivElement {

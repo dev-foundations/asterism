@@ -95,9 +95,12 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
 - Host API (`/host/v1`, bearer `hostToken`): `GET info`, `GET|POST sessions`,
   `GET|PATCH|DELETE sessions/:id`, `POST sessions/:id/restart|terminate`,
   `POST sessions/:id/archive` (`{force}`; 409 `session-working` without it) and
-  `POST sessions/:id/restore`, `GET sessions/:id/transcript`, `GET fs?path=`.
+  `POST sessions/:id/restore`, `GET sessions/:id/transcript`, `GET fs?path=`,
+  `POST files/resolve` (`{candidates}`: the longest that is a file) and
+  `GET|HEAD files?root&path[&only]` (one file of a folder, read-only, with byte ranges).
   WebSockets: `events` (hello + session changes) and `sessions/:id/attach?cols&rows`.
-  `info.features` lists what a host can do beyond protocol 1 (`archive` from 0.5.0), so
+  `info.features` lists what a host can do beyond protocol 1 (`archive` from 0.5.0,
+  `files` from 0.7.0), so
   a hub can manage machines on older versions without a protocol bump.
 - Attach socket: JSON text frames for control (`attached`, `reset`, `resize`, `session`,
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
@@ -106,7 +109,27 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
 - Hub API (`/api`, UI cookie): machines CRUD and reconnect; every session call proxied to
   `/api/machines/:mid/...`; `events` socket (full state, then per-machine updates);
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
-  shared between the desktop app and the browser.
+  shared between the desktop app and the browser. `POST /api/machines/:mid/previews`
+  (`{candidates}`) resolves a file on that machine and returns its preview address.
+
+## File previews
+
+1. The terminal underlines paths and `file:///` links (also OSC 8 hyperlinks). Agents
+   break a long path over lines themselves and indent the rest, and the terminal may
+   wrap a line too, so the link provider joins both into candidates.
+2. A click sends the candidates to the hub, which asks the session's machine
+   (`files/resolve`) which one is a file, and gets its canonical folder.
+3. The hub derives the folder's label (HMAC of machine + folder) and returns
+   `http://p<label>.localhost:<previewPort>/<name>`. The pane frames that address next
+   to the session's terminal, which keeps the keyboard.
+4. The hub's preview listener (loopback only) maps the label back to the machine and
+   folder and streams each file from the machine's `GET files`: byte ranges pass
+   through for video, only the answer's headers are timed, and a viewer that leaves
+   stops the read on the machine.
+
+Each preview is its own site, so the browser keeps the UI's cookie and storage away from
+it (see SECURITY.md). Images, video, PDFs and text are shown in the same frame, by the
+browser itself; the UI's own page loads nothing from a machine.
 
 ## On macOS
 

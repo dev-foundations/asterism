@@ -14,6 +14,7 @@ import { Hub } from './hub.ts';
 import { createHubApi } from './hubApi.ts';
 import { Logger, type LogLevel } from './logger.ts';
 import { SleepGuard } from './macos.ts';
+import { PreviewGrants, PreviewServer } from './previews.ts';
 import { ensurePtyHelperExecutable } from './session.ts';
 import { SessionManager } from './sessionManager.ts';
 import { isTailnetAddress, localTailscaleAddresses, tailscaleStatus, whois } from './tailscale.ts';
@@ -52,6 +53,18 @@ export interface StartOptions {
   logLevel?: LogLevel;
   /** Write daemon.json so the desktop app can restart this daemon. */
   descriptor?: { entry: string; args: string[] };
+  /** Tests only: sees every UI API request (did the sign-in cookie arrive, and what was answered). */
+  observeApi?: (e: ApiObservation) => void;
+}
+
+export interface ApiObservation {
+  method: string;
+  path: string;
+  search: string;
+  origin: string | null;
+  cookie: boolean;
+  /** HTTP status, or the status a WebSocket upgrade was refused with (101 = accepted). */
+  status: number;
 }
 
 export interface Daemon {
@@ -62,6 +75,10 @@ export interface Daemon {
   readonly sessions: SessionManager;
   readonly log: Logger;
   remoteListenerPort?: number;
+  /** Port of the preview listener (p<label>.localhost); 0 while unavailable. */
+  readonly previewPort: number;
+  /** Tests: preview responses still streaming. */
+  previewStreams(): number;
   loginUrl(next?: string): string;
   close(): Promise<void>;
 }
@@ -165,10 +182,21 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   let shuttingDown = false;
   let daemon: Daemon;
 
+  const previewGrants = new PreviewGrants(dir);
+  const previewServer = new PreviewServer({
+    grants: previewGrants,
+    upstream: (id) => {
+      const link = hub.link(id);
+      return { baseUrl: link.baseUrl, token: link.record.token, name: link.record.name };
+    },
+    uiOrigins: () => [...allowedOrigins()],
+    log: log.child('preview'),
+  });
   const hubApi = createHubApi({
     dir,
     config,
     hub,
+    previews: { grants: previewGrants, server: previewServer },
     log: log.child('api'),
     port: () => port,
     tailscaleListening: () => !!tsServer,
@@ -255,7 +283,9 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if (ext === '.html') {
       headers['content-security-policy'] =
         `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; ` +
-        `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+        `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}; worker-src 'self' blob:; ` +
+        // Previews are framed from their own site (see previews.ts); nothing else is.
+        `frame-src 'self'${previewServer.port ? ` http://*.localhost:${previewServer.port}` : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
       headers['x-frame-options'] = 'DENY';
     }
     res.writeHead(200, headers);
@@ -296,6 +326,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       return;
     }
     if (p.startsWith('/api/')) {
+      if (opts.observeApi) {
+        const cookie = parseCookies(req)[cookieName()] !== undefined;
+        res.on('finish', () => opts.observeApi!({ method: req.method ?? '', path: p, search: url.search, origin: req.headers.origin ?? null, cookie, status: res.statusCode }));
+      }
       if (!uiOk(req)) return sendError(res, new HttpError(401, 'Not signed in', 'signed-out'));
       if (req.method !== 'GET' && req.method !== 'HEAD' && !originOk(req)) return sendError(res, new HttpError(403, 'Cross-origin request refused'));
       if (!(await hubApi.router.dispatch(req, res, url))) sendError(res, new HttpError(404, 'Not found'));
@@ -326,8 +360,11 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       return;
     }
     if (url.pathname.startsWith('/api/')) {
-      if (!uiOk(req)) return rejectUpgrade(socket, 401, 'Not signed in');
-      if (!originOk(req)) return rejectUpgrade(socket, 403, 'Cross-origin WebSocket refused');
+      const observe = (status: number) =>
+        opts.observeApi?.({ method: 'WS', path: url.pathname, search: url.search, origin: req.headers.origin ?? null, cookie: parseCookies(req)[cookieName()] !== undefined, status });
+      if (!uiOk(req)) return observe(401), rejectUpgrade(socket, 401, 'Not signed in');
+      if (!originOk(req)) return observe(403), rejectUpgrade(socket, 403, 'Cross-origin WebSocket refused');
+      observe(101);
       if (!hubApi.handleUpgrade(req, socket, head, url)) rejectUpgrade(socket, 404, 'Not found');
       return;
     }
@@ -420,6 +457,8 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   }
 
   hub.start();
+  // Never fatal: a busy port only makes previews unavailable (retried in the background).
+  await previewServer.start(config.previewPort ?? (opts.port === 0 ? 0 : port + 1));
 
   async function syncTailscaleListener(): Promise<void> {
     if (shuttingDown) return;
@@ -481,6 +520,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     sessions,
     log,
     remoteListenerPort,
+    get previewPort() {
+      return previewServer.port;
+    },
+    previewStreams: () => previewServer.activeStreams,
     loginUrl: (next = '/') => `http://127.0.0.1:${port}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=${encodeURIComponent(next)}`,
     async close() {
       if (shuttingDown) return;
@@ -492,7 +535,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       hostApi.close();
       await sessions.shutdown();
       sleepGuard.stop();
-      await Promise.all([closeServer(loopback), tsServer ? closeServer(tsServer) : undefined, testRemote ? closeServer(testRemote) : undefined]);
+      await Promise.all([closeServer(loopback), tsServer ? closeServer(tsServer) : undefined, testRemote ? closeServer(testRemote) : undefined, previewServer.close()]);
       log.info('daemon stopped');
     },
   };

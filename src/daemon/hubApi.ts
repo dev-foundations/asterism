@@ -13,12 +13,17 @@ import {
   type HubEvent,
   type LocalMachineDetails,
   type MachineView,
+  type PreviewInfo,
+  type PreviewRequest,
+  type ResolvedFile,
+  previewKind,
   type TailnetPeer,
   type UpdateMachineRequest,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
 import { readJson, writeJsonAtomic, type DaemonConfig } from './config.ts';
-import { Router, readJsonBody } from './http.ts';
+import { HttpError, Router, readJsonBody } from './http.ts';
+import type { PreviewGrants, PreviewServer } from './previews.ts';
 import type { Hub } from './hub.ts';
 import type { Logger } from './logger.ts';
 import { localTailscaleAddresses, tailscaleStatus } from './tailscale.ts';
@@ -32,6 +37,7 @@ export interface HubApiDeps {
   tailscaleListening: () => boolean;
   rotateHostToken: () => string;
   shutdown: () => void;
+  previews: { grants: PreviewGrants; server: PreviewServer };
 }
 
 const PROXY_HIGH_WATER = 4 * 1024 * 1024;
@@ -83,6 +89,20 @@ export function createHubApi(deps: HubApiDeps) {
     .add('GET', '/api/machines/:mid/fs', ({ params, url }) => {
       const p = url.searchParams.get('path');
       return hub.link(params.mid!).request('GET', `/fs${p ? `?path=${encodeURIComponent(p)}` : ''}`);
+    })
+    // ---------------------------------------------------------------- previews
+    .add('POST', '/api/machines/:mid/previews', async ({ req, params }): Promise<PreviewInfo> => {
+      const body = await readJsonBody<PreviewRequest>(req);
+      const link = hub.link(params.mid!);
+      if (!Array.isArray(body.candidates) || body.candidates.length === 0) throw new HttpError(400, 'candidates must be a list of paths');
+      if (link.info && !link.info.features?.includes('files')) {
+        throw new HttpError(409, `Update Asterism on ${link.record.name} to preview its files (it runs ${link.info.appVersion})`, 'host-too-old');
+      }
+      const { server, grants } = deps.previews;
+      if (!server.port) throw new HttpError(503, 'Previews are not available right now: their port is in use. See the log.', 'previews-unavailable');
+      const file = await link.request<ResolvedFile>('POST', '/files/resolve', { candidates: body.candidates.slice(0, 8) });
+      const label = grants.activate(link.record.id, file);
+      return { machineId: link.record.id, path: file.path, name: file.name, kind: previewKind(file.name), size: file.size, scope: file.scope, url: server.url(label, file.name) };
     })
     // ---------------------------------------------------------------- sessions
     .add('POST', '/api/machines/:mid/sessions', async ({ req, params }) =>

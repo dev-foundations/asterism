@@ -39,6 +39,7 @@ export async function startTestDaemon(
     testIdentity?: StartOptions['testIdentity'];
     /** Replaces the test shell profile (e.g. to make it missing, as PowerShell is on a Mac). */
     shell?: Record<string, unknown>;
+    observeApi?: StartOptions['observeApi'];
   } = {},
 ): Promise<TestDaemon> {
   const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
@@ -57,7 +58,14 @@ export async function startTestDaemon(
       }),
     );
   }
-  const daemon = await startDaemon({ dir: home, port: opts.port ?? 0, tailscale: false, remoteListenerOnLoopback: opts.remoteListener, testIdentity: opts.testIdentity });
+  const daemon = await startDaemon({
+    dir: home,
+    port: opts.port ?? 0,
+    tailscale: false,
+    remoteListenerOnLoopback: opts.remoteListener,
+    testIdentity: opts.testIdentity,
+    observeApi: opts.observeApi,
+  });
   let closed = false;
   const close = async () => {
     if (closed) return;

@@ -37,6 +37,8 @@ export interface DaemonConfig {
   };
   /** macOS: keep the Mac from idle-sleeping while at least one session runs. */
   keepAwake: boolean;
+  /** Loopback port for file previews (p<label>.localhost); default: port + 1. */
+  previewPort?: number;
   /** Extra agents or overrides of the built-in ones (matched by id). */
   agents: CustomAgentConfig[];
 }
@@ -117,6 +119,7 @@ export function loadConfig(dir: string): DaemonConfig {
       snapshotScrollback: clampInt(raw.terminal?.snapshotScrollback, 100, 50_000, 3_000),
     },
     keepAwake: typeof raw.keepAwake === 'boolean' ? raw.keepAwake : true,
+    ...(Number.isInteger(raw.previewPort) && (raw.previewPort as number) > 0 && (raw.previewPort as number) < 65536 ? { previewPort: raw.previewPort } : {}),
     agents: Array.isArray(raw.agents) ? raw.agents.filter(isCustomAgent) : [],
   };
   if (JSON.stringify(cfg) !== JSON.stringify(raw)) writeJsonAtomic(file, cfg);

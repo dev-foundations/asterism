@@ -10,7 +10,7 @@ namespace Asterism.Desktop;
 internal sealed class MainForm : Form
 {
     private const string AppTitle = "Asterism";
-    private const string UserAgentSuffix = " AsterismDesktop/0.6.0";
+    private const string UserAgentSuffix = " AsterismDesktop/0.7.0";
 
     // The page's own colours (src/web/styles.css): background, and the icon bar / tab bar for the caption.
     private static readonly Color DarkBackground = Color.FromArgb(0x0A, 0x0E, 0x18);
@@ -265,6 +265,13 @@ internal sealed class MainForm : Form
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         e.Handled = true; // never open a second WebView window
+        // WebView2 turns Edge's popup blocker off: without this, a page framed in the window (a file
+        // preview) could open your browser at any address without a click.
+        if (!e.IsUserInitiated)
+        {
+            return;
+        }
+
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out Uri? uri) && IsWebUri(uri))
         {
             OpenInBrowser(uri);
@@ -292,7 +299,13 @@ internal sealed class MainForm : Form
 
         if (message?.Type == "retry")
         {
-            _ = StartAsync(); // from our own error page
+            // Only while our own error page is the window's page: never from the app, nor
+            // from a page framed in it (file previews).
+            if (IsInlinePage(e.Source) && IsInlinePage(webView.CoreWebView2?.Source ?? string.Empty))
+            {
+                _ = StartAsync();
+            }
+
             return;
         }
 

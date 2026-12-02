@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { isWorking, type CreateSessionRequest, type HubEvent, type MachineView, type SessionInfo } from '../../shared/protocol.ts';
+import { isWorking, type CreateSessionRequest, type HubEvent, type MachineView, type PreviewInfo, type SessionInfo } from '../../shared/protocol.ts';
 import { ApiError, api, type HubConnection } from './api.ts';
 import { notify, setAttention, copyText } from './desktop.ts';
 import { MACHINE_LABEL, exitLabel, folderName } from './format.ts';
@@ -12,13 +12,17 @@ import {
   mapLeaf,
   neighbor,
   newPane,
+  newPreviewPane,
   newTab,
+  previewKey,
   refKey,
   removeLeaf,
   sameRef,
   sanitizeWorkspace,
   setSplitSizes,
   splitLeaf,
+  uid,
+  type PreviewRef,
   type SessionRef,
   type Tab,
 } from './workspace.ts';
@@ -381,6 +385,9 @@ function pruneWorkspace(): void {
       if (leaf.ref && !known(leaf.ref)) {
         root = mapLeaf(root, leaf.id, (l) => ({ ...l, ref: undefined }));
         changed = true;
+      } else if (leaf.preview && !machineById(leaf.preview.machineId, machines)) {
+        root = mapLeaf(root, leaf.id, (l) => ({ ...l, preview: undefined }));
+        changed = true;
       }
     }
     return root === t.root ? t : { ...t, root };
@@ -418,8 +425,8 @@ export function openSession(ref: SessionRef, opts: { newTab?: boolean; split?: '
     const pane = newPane(ref);
     const tabs = state.tabs.map((t) => (t.id === tab.id ? { ...t, root: splitLeaf(t.root, t.activePaneId, opts.split!, pane), activePaneId: pane.id, maximizedPaneId: undefined } : t));
     set({ tabs: found ? clearRef(tabs, ref, pane.id) : tabs });
-  } else if (tab && !opts.newTab && !findLeaf(tab.root, tab.activePaneId)?.ref) {
-    set({ tabs: state.tabs.map((t) => (t.id === tab.id ? { ...t, root: mapLeaf(t.root, t.activePaneId, (l) => ({ ...l, ref })) } : t)) });
+  } else if (tab && !opts.newTab && isEmptyPane(findLeaf(tab.root, tab.activePaneId))) {
+    set({ tabs: state.tabs.map((t) => (t.id === tab.id ? { ...t, root: mapLeaf(t.root, t.activePaneId, (l) => ({ ...l, ref, preview: undefined })) } : t)) });
   } else {
     const created = newTab(ref);
     set({ tabs: [...state.tabs, created], activeTabId: created.id });
@@ -454,9 +461,117 @@ export function focusActivePaneSoon(): void {
 
 export function placeInPane(tabId: string, paneId: string, ref: SessionRef): void {
   set((s) => ({
-    tabs: clearRef(s.tabs, ref, paneId).map((t) => (t.id === tabId ? { ...t, root: mapLeaf(t.root, paneId, (l) => ({ ...l, ref })), activePaneId: paneId } : t)),
+    tabs: clearRef(s.tabs, ref, paneId).map((t) => (t.id === tabId ? { ...t, root: mapLeaf(t.root, paneId, (l) => ({ ...l, ref, preview: undefined })), activePaneId: paneId } : t)),
   }));
   focusSoon(ref);
+}
+
+function isEmptyPane(leaf: { ref?: SessionRef; preview?: PreviewRef } | undefined): boolean {
+  return !!leaf && !leaf.ref && !leaf.preview;
+}
+
+// ------------------------------------------------------------------ file previews
+
+export interface PreviewEntry {
+  info?: PreviewInfo;
+  error?: { title: string; text?: string; code?: string };
+  loading: boolean;
+  at: number;
+  /** Bumped to reload the page (the same file opened again, or Reload). */
+  reload: number;
+}
+
+/** What each shown file resolved to (address, kind); not saved: a pane asks again when it opens. */
+export const usePreviews = create<{ entries: Record<string, PreviewEntry> }>(() => ({ entries: {} }));
+
+/** The address of a preview answers while it is renewed; the pane renews it this often. */
+export const PREVIEW_RENEW_MS = 60 * 60_000;
+
+function setPreviewEntry(key: string, entry: PreviewEntry): void {
+  usePreviews.setState((s) => ({ entries: { ...s.entries, [key]: entry } }));
+}
+
+function previewError(err: unknown, machineName: string, candidate?: string): NonNullable<PreviewEntry['error']> {
+  if (err instanceof ApiError) {
+    if (err.code === 'file-not-found') return { title: `No such file on ${machineName}`, text: candidate, code: err.code };
+    if (err.code === 'file-permission') return { title: `${machineName} did not allow reading this file`, text: err.message, code: err.code };
+    if (err.code === 'host-too-old' || err.code === 'previews-unavailable') return { title: err.message, code: err.code };
+    return { title: 'Could not show the file', text: err.message, code: err.code };
+  }
+  return { title: 'Could not show the file', text: String(err) };
+}
+
+/** Ask the machine for the file again (its address stays the same for its folder). */
+export async function loadPreview(p: Pick<PreviewRef, 'machineId' | 'path'>, opts: { force?: boolean; reload?: boolean } = {}): Promise<void> {
+  const key = previewKey(p);
+  const cur = usePreviews.getState().entries[key];
+  if (cur?.loading) return;
+  if (!opts.force && cur?.info && Date.now() - cur.at < PREVIEW_RENEW_MS) return;
+  const reload = (cur?.reload ?? 0) + (opts.reload ? 1 : 0);
+  setPreviewEntry(key, { info: cur?.info, loading: true, at: cur?.at ?? 0, reload: cur?.reload ?? 0 });
+  const machine = machineById(p.machineId);
+  try {
+    const info = await api.preview(p.machineId, [p.path]);
+    setPreviewEntry(key, { info, loading: false, at: Date.now(), reload });
+  } catch (err) {
+    setPreviewEntry(key, { info: cur?.info, error: previewError(err, machine?.name ?? 'The machine', p.path), loading: false, at: Date.now(), reload });
+  }
+}
+
+/**
+ * A file link was clicked in a session (or a file is to be shown): find the file on its machine
+ * and show it next to that session, in the session's own preview pane when it has one.
+ */
+export async function openPreview(machineId: string, candidates: string[], from?: SessionRef): Promise<void> {
+  const machine = machineById(machineId);
+  if (!machine) return;
+  if (machine.status !== 'online') {
+    toast({ kind: 'info', title: `${machine.name} is not connected`, text: 'Its files can be shown once it is back.' });
+    return;
+  }
+  if (machine.info && !machine.info.features?.includes('files')) {
+    toast({ kind: 'info', title: `Update Asterism on ${machine.name}`, text: `Showing its files needs Asterism 0.7 or later there; it runs ${machine.info.appVersion}.` });
+    return;
+  }
+  let info: PreviewInfo;
+  try {
+    info = await api.preview(machineId, candidates);
+  } catch (err) {
+    const e = previewError(err, machine.name, candidates[candidates.length - 1]);
+    toast({ kind: 'error', title: e.title, text: e.text });
+    return;
+  }
+  const key = previewKey(info);
+  const cur = usePreviews.getState().entries[key];
+  setPreviewEntry(key, { info, loading: false, at: Date.now(), reload: (cur?.reload ?? 0) + 1 });
+  placePreview({ machineId, path: info.path, forSession: from });
+}
+
+function placePreview(preview: PreviewRef): void {
+  const state = get();
+  setPage('sessions');
+  const key = previewKey(preview);
+  // Already shown: bring its tab forward (the page reloads, as the file may have changed).
+  for (const t of state.tabs) {
+    if (leaves(t.root).some((l) => l.preview && previewKey(l.preview) === key)) {
+      set({ activeTabId: t.id });
+      return;
+    }
+  }
+  const from = preview.forSession ? locate(state.tabs, preview.forSession) : undefined;
+  if (from) {
+    // The keyboard stays in the terminal. Splitting moves its element, which drops the focus,
+    // so give it back once the layout has rendered.
+    const hadKeyboard = !!existingController(preview.forSession!)?.host.contains(document.activeElement);
+    const own = leaves(from.tab.root).find((l) => l.preview?.forSession && sameRef(l.preview.forSession, preview.forSession));
+    const root = own ? mapLeaf(from.tab.root, own.id, (l) => ({ ...l, preview })) : splitLeaf(from.tab.root, from.pane.id, 'row', newPreviewPane(preview));
+    set({ tabs: state.tabs.map((t) => (t.id === from.tab.id ? { ...t, root, maximizedPaneId: undefined } : t)), activeTabId: from.tab.id });
+    if (hadKeyboard) focusSoon(preview.forSession!);
+    return;
+  }
+  const pane = newPreviewPane(preview);
+  const created: Tab = { id: uid(), root: pane, activePaneId: pane.id };
+  set({ tabs: [...state.tabs, created], activeTabId: created.id });
 }
 
 export function newEmptyTab(): void {
