@@ -7,6 +7,7 @@ import type {
   LocalMachineDetails,
   MachineView,
   PreviewInfo,
+  RestartSessionRequest,
   SessionInfo,
   TailnetPeer,
   UpdateMachineRequest,
@@ -64,7 +65,9 @@ export const api = {
   listDir: (id: string, path?: string) => request<FsListResponse>('GET', `${m(id)}/fs${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   createSession: (mid: string, req: CreateSessionRequest) => request<SessionInfo>('POST', `${m(mid)}/sessions`, req),
   updateSession: (mid: string, sid: string, patch: UpdateSessionRequest) => request<SessionInfo>('PATCH', s(mid, sid), patch),
-  restartSession: (mid: string, sid: string) => request<SessionInfo>('POST', `${s(mid, sid)}/restart`),
+  /** `resume` / `new` need a host with the `resume` feature; without a mode the program is launched again. */
+  restartSession: (mid: string, sid: string, mode?: RestartSessionRequest['mode']) =>
+    request<SessionInfo>('POST', `${s(mid, sid)}/restart`, mode ? ({ mode } satisfies RestartSessionRequest) : undefined),
   terminateSession: (mid: string, sid: string) => request<SessionInfo>('POST', `${s(mid, sid)}/terminate`),
   archiveSession: (mid: string, sid: string, force: boolean) => request<SessionInfo>('POST', `${s(mid, sid)}/archive`, { force }),
   restoreSession: (mid: string, sid: string) => request<SessionInfo>('POST', `${s(mid, sid)}/restore`),

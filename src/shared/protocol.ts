@@ -45,9 +45,10 @@ export interface OsInfo {
 /**
  * What a host can do beyond protocol 1, so a hub can manage machines on older versions:
  * `archive` = POST sessions/:id/archive and /restore (0.5.0 and later);
- * `files` = GET /host/v1/files and POST /host/v1/files/resolve, for previews (0.7.0 and later).
+ * `files` = GET /host/v1/files and POST /host/v1/files/resolve, for previews (0.7.0 and later);
+ * `resume` = POST sessions/:id/restart takes {mode} and agent sessions carry `resume` (0.7.0 and later).
  */
-export type HostFeature = 'archive' | 'files';
+export type HostFeature = 'archive' | 'files' | 'resume';
 
 export interface HostInfo {
   app: typeof APP_ID;
@@ -99,6 +100,28 @@ export interface SessionInfo {
   lastInputAt?: number;
   /** Set while the session is archived: out of the lists, its program stopped, kept until deleted. */
   archivedAt?: number;
+  /**
+   * What Resume does for this agent session (none for shells, or hosts before 0.7.0):
+   * `exact` continues the session's own conversation; `list` opens the agent's list of
+   * conversations for the folder (the session's one is not known); `fresh` starts the agent
+   * again (nothing was said in its conversation yet).
+   */
+  resume?: ResumeMode;
+  /**
+   * When Resume last failed: the agent ended at once without that conversation (deleted or
+   * moved), so Asterism forgot it and opened the agent's list instead.
+   */
+  resumeFailedAt?: number;
+}
+
+export type ResumeMode = 'exact' | 'list' | 'fresh';
+
+/**
+ * POST sessions/:id/restart. `resume`: continue the session's conversation; `new`: start a new
+ * one. Without a mode (hubs before 0.7.0) the program is launched again as before.
+ */
+export interface RestartSessionRequest {
+  mode?: 'resume' | 'new';
 }
 
 /**

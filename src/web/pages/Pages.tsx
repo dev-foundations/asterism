@@ -46,7 +46,9 @@ import {
   machineById,
   openSession,
   projectOf,
+  offersResume,
   restartSession,
+  resumeTitle,
   restoreSession,
   sessionByRef,
   showDialog,
@@ -130,7 +132,11 @@ export function DashboardPage() {
                 <button className="btn small" onClick={() => openSession(selected)}>
                   <ExternalLink size={14} /> Open in workspace
                 </button>
-                {session.status === 'exited' ? (
+                {session.status === 'exited' && offersResume(session, machine) ? (
+                  <button className="btn small ghost" onClick={() => void restartSession(selected, 'resume')} disabled={machine?.status !== 'online'} title={resumeTitle(session)}>
+                    <RotateCw size={14} /> Resume
+                  </button>
+                ) : session.status === 'exited' ? (
                   <button className="btn small ghost" onClick={() => void restartSession(selected)} disabled={machine?.status !== 'online'}>
                     <RotateCw size={14} /> Restart
                   </button>

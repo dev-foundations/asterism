@@ -55,6 +55,8 @@ export interface StartOptions {
   descriptor?: { entry: string; args: string[] };
   /** Tests only: sees every UI API request (did the sign-in cookie arrive, and what was answered). */
   observeApi?: (e: ApiObservation) => void;
+  /** Tests only: the home folder whose ~/.claude and ~/.codex records are read (default: the user's). */
+  agentHome?: string;
 }
 
 export interface ApiObservation {
@@ -164,6 +166,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     scrollback: config.terminal.scrollback,
     snapshotScrollback: config.terminal.snapshotScrollback,
     windowsBuild: windowsBuild(),
+    agentHome: opts.agentHome,
   });
   sessions.load();
 

@@ -1,4 +1,4 @@
-import { Archive, Columns2, Ellipsis, Folder, Maximize2, Minimize2, PanelLeft, PanelRight, Play, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react';
+import { Archive, Columns2, Ellipsis, Folder, Maximize2, MessageSquarePlus, Minimize2, PanelLeft, PanelRight, Play, Plus, Rows2, SquareTerminal, Trash2, X } from 'lucide-react';
 import { Fragment, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { previewKind, type MachineView, type SessionInfo } from '../../shared/protocol.ts';
 import { exitLabel, folderName, shortPath } from '../lib/format.ts';
@@ -16,7 +16,9 @@ import {
   focusPane,
   machineById,
   placeInPane,
+  offersResume,
   restartSession,
+  resumeTitle,
   sessionByRef,
   setSplitSizesIn,
   showDialog,
@@ -306,9 +308,25 @@ function PaneView({ tab, pane, split }: { tab: Tab; pane: PaneLeaf; split: boole
         <div className="pane-banner">
           <span className="dot exited" />
           <span className="grow ellipsis">{exitLabel(session)}. The last screen is kept above.</span>
-          <button className="btn small" onClick={() => void restartSession(pane.ref!)} disabled={machine?.status !== 'online'}>
-            <Play size={14} /> Restart
-          </button>
+          {offersResume(session, machine) ? (
+            <>
+              <button className="btn small primary" onClick={() => void restartSession(pane.ref!, 'resume')} disabled={machine?.status !== 'online'} title={resumeTitle(session)}>
+                <Play size={14} /> Resume
+              </button>
+              <button
+                className="btn small"
+                onClick={() => void restartSession(pane.ref!, 'new')}
+                disabled={machine?.status !== 'online'}
+                title={`Start ${session.agentName} again with a new conversation`}
+              >
+                <MessageSquarePlus size={14} /> New conversation
+              </button>
+            </>
+          ) : (
+            <button className="btn small" onClick={() => void restartSession(pane.ref!)} disabled={machine?.status !== 'online'}>
+              <Play size={14} /> Restart
+            </button>
+          )}
           <button className="btn small ghost" onClick={() => archiveSession(pane.ref!)} disabled={!canArchive(machine)} title={archiveBlocker(machine)}>
             <Archive size={14} /> Archive
           </button>

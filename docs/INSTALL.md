@@ -192,6 +192,14 @@ On a Mac the UI opens in the browser: `asterism open`. There is no desktop windo
     session in the panel does the same.
   - A machine still on Asterism 0.4 or older cannot archive until it is updated; Delete
     works everywhere.
+- **Resume** a stopped Claude Code or Codex session (after Stop, an update or a reboot):
+  it continues that session's own conversation, even when other sessions share its
+  folder. **New conversation**, beside it and in the session's menu, starts another one.
+  If Asterism does not know the conversation (a session from before 0.7.0, two Codex
+  sessions in one folder at once, or one that was deleted), Resume opens the agent's own
+  list of conversations for that folder, and you choose. A session in which nothing was
+  typed yet simply starts again. Shells keep **Restart**. The machine must run Asterism
+  0.7.0 or later; see SECURITY.md for what it reads to know the conversation.
 - **Files from a session**: a path or `file:///` link an agent prints is underlined when
   you point at it; click it to see the file in a pane beside the terminal, read from the
   machine the session runs on. Pages (with the images, videos and scripts in their
@@ -219,8 +227,9 @@ so use the desktop app.
 Build or download the new release and run its `install.ps1` again, from the extracted
 release folder (the installed copy refuses to update itself). Close the Asterism window
 first: the installer will not replace the app while it runs. It stops the
-running service first; sessions on that PC end and show as stopped, ready to restart.
-Settings, tokens and paired machines are kept.
+running service first; sessions on that PC end and show as stopped. **Resume** continues
+each Claude Code or Codex conversation (sessions started before 0.7.0 open the agent's
+list instead). Settings, tokens and paired machines are kept.
 
 Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 `install.ps1` the same way: it removes the old service, sign-in task, Start menu entry,
@@ -292,3 +301,16 @@ the service (`asterism stop`, then `asterism start`, or sign out and in):
 ```
 
 An entry with a built-in id (`claude`, `codex`, `pwsh`, `cmd`) replaces that profile.
+
+**Resume** works for any entry whose command is `claude` or `codex` (wherever it is
+installed). For another CLI, `"resume"` tells Asterism how it continues a conversation:
+`"claude"` or `"codex"` to use those rules, `false` for none (Restart), or the CLI's own
+arguments with `{id}` where the conversation id goes:
+
+```json
+{ "id": "my-agent", "command": "my-agent", "resume": { "pin": ["--session", "{id}"], "exact": ["--resume", "{id}"], "list": ["--resume"] } }
+```
+
+`pin` starts a conversation with an id Asterism chooses (without it, such an agent's Resume
+opens its list), `exact` continues one, `list` opens its own list; `"at": "start"` puts
+them before the other arguments, as a subcommand.

@@ -17,6 +17,21 @@
 - Desktop window: a page can open your browser only when you click a link in it (WebView2
   has no popup blocker), and the window's messages are accepted only from Asterism's own pages.
 - A machine on 0.6 or older is managed as before; showing its files needs 0.7.0 there.
+- **Resume continues the conversation.** A stopped Claude Code or Codex session (after
+  Stop, an update or a reboot) offers **Resume**, which continues that session's own
+  conversation, never "the latest in this folder", so sessions that share a folder each
+  get theirs back. **New conversation** sits beside it and in the session's menu; shells
+  keep Restart.
+  - Claude Code gets the conversation's id from Asterism at launch (`--session-id`), and
+    Asterism follows its process record, so `/clear` and `/resume` inside it are followed.
+    Codex's conversation is found from the file Codex writes at the first message.
+  - When Asterism does not know the conversation (a session from before 0.7.0, two Codex
+    sessions in one folder at the same time) or it is gone, Resume opens the agent's own
+    list for that folder. A session nobody typed in starts again.
+  - What it reads to know the conversation (ids and folders only, never the conversation)
+    is in SECURITY.md. The id stays on the machine that runs the session.
+  - The New session dialog no longer suggests `--continue` or `resume` as arguments.
+  - Needs 0.7.0 on the machine that runs the session; older machines keep Restart.
 
 ## 0.6.0 — 2026-12-01
 

@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Columns2, Copy, Download, ExternalLink, FolderInput, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Columns2, Copy, Download, ExternalLink, FolderInput, MessageSquarePlus, Pencil, Play, Plus, Square, Trash2 } from 'lucide-react';
 import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
 import {
   archiveBlocker,
@@ -7,9 +7,11 @@ import {
   deleteSession,
   exportTranscript,
   isArchived,
+  offersResume,
   openSession,
   restartSession,
   restoreSession,
+  resumeTitle,
   showDialog,
   terminateSession,
 } from '../lib/store.ts';
@@ -51,7 +53,12 @@ export function sessionMenuItems(ref: SessionRef, session: SessionInfo, machine:
     { separator: true, label: '' },
   );
   if (running) items.push({ label: 'Stop session…', icon: <Square size={15} />, disabled: !online, danger: true, onSelect: () => terminateSession(ref) });
-  else items.push({ label: 'Restart', icon: <Play size={15} />, disabled: !online, onSelect: () => void restartSession(ref) });
+  else if (offersResume(session, machine)) {
+    items.push(
+      { label: 'Resume', icon: <Play size={15} />, disabled: !online, title: resumeTitle(session), onSelect: () => void restartSession(ref, 'resume') },
+      { label: 'New conversation', icon: <MessageSquarePlus size={15} />, disabled: !online, title: `Start ${session.agentName} again with a new conversation`, onSelect: () => void restartSession(ref, 'new') },
+    );
+  } else items.push({ label: 'Restart', icon: <Play size={15} />, disabled: !online, onSelect: () => void restartSession(ref) });
   items.push({ label: 'Archive', icon: <Archive size={15} />, disabled: !!blocker, title: blocker, onSelect: () => archiveSession(ref) }, remove);
   return items;
 }

@@ -325,7 +325,7 @@ function NewSessionDialog({ dialog }: { dialog: Extract<Dialog, { kind: 'new-ses
               className="input mono"
               value={args}
               onChange={(e) => setArgs(e.target.value)}
-              placeholder={agentId === 'claude' ? 'e.g. --continue' : agentId === 'codex' ? 'e.g. resume' : 'Passed to the program as typed'}
+              placeholder={agentId === 'claude' ? 'e.g. --model opus' : agentId === 'codex' ? 'e.g. --search' : 'Passed to the program as typed'}
               spellCheck={false}
             />
             <span />

@@ -16,6 +16,7 @@ import {
   type PreviewInfo,
   type PreviewRequest,
   type ResolvedFile,
+  type RestartSessionRequest,
   previewKind,
   type TailnetPeer,
   type UpdateMachineRequest,
@@ -111,9 +112,11 @@ export function createHubApi(deps: HubApiDeps) {
     .add('PATCH', '/api/machines/:mid/sessions/:sid', async ({ req, params }) =>
       hub.link(params.mid!).request('PATCH', `/sessions/${encodeURIComponent(params.sid!)}`, await readJsonBody<UpdateSessionRequest>(req)),
     )
-    .add('POST', '/api/machines/:mid/sessions/:sid/restart', ({ params }) =>
-      hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/restart`),
-    )
+    .add('POST', '/api/machines/:mid/sessions/:sid/restart', async ({ req, params }) => {
+      const body = req.headers['content-type'] ? await readJsonBody<RestartSessionRequest>(req) : {};
+      const mode = body.mode === 'resume' || body.mode === 'new' ? body.mode : undefined;
+      return hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/restart`, mode ? { mode } : undefined);
+    })
     .add('POST', '/api/machines/:mid/sessions/:sid/terminate', ({ params }) =>
       hub.link(params.mid!).request('POST', `/sessions/${encodeURIComponent(params.sid!)}/terminate`),
     )

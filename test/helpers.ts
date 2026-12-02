@@ -10,6 +10,7 @@ import { startDaemon, type Daemon, type StartOptions } from '../src/daemon/daemo
 const { Terminal } = xtermHeadless;
 
 export const FIXTURE = path.resolve(import.meta.dirname, 'fixtures', 'tui.mjs');
+export const FAKE_AGENT = path.resolve(import.meta.dirname, 'fixtures', 'fake-agent.mjs');
 
 const IS_WINDOWS = process.platform === 'win32';
 
@@ -40,6 +41,10 @@ export async function startTestDaemon(
     /** Replaces the test shell profile (e.g. to make it missing, as PowerShell is on a Mac). */
     shell?: Record<string, unknown>;
     observeApi?: StartOptions['observeApi'];
+    /** More entries for config.json's agents (e.g. fakeAgentProfiles). */
+    agents?: Record<string, unknown>[];
+    /** Where the daemon reads Claude Code's and Codex's records (see fakeAgentProfiles). */
+    agentHome?: string;
   } = {},
 ): Promise<TestDaemon> {
   const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
@@ -54,6 +59,7 @@ export async function startTestDaemon(
         agents: [
           { id: 'fixture', name: 'Fixture TUI', kind: 'agent', command: process.execPath, args: [FIXTURE] },
           opts.shell ?? TEST_SHELL,
+          ...(opts.agents ?? []),
         ],
       }),
     );
@@ -65,6 +71,7 @@ export async function startTestDaemon(
     remoteListenerOnLoopback: opts.remoteListener,
     testIdentity: opts.testIdentity,
     observeApi: opts.observeApi,
+    agentHome: opts.agentHome,
   });
   let closed = false;
   const close = async () => {
@@ -82,6 +89,22 @@ export async function startTestDaemon(
       fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     },
   };
+}
+
+/**
+ * Programs named claude and codex (claude.cmd and codex.cmd on Windows, like an npm install)
+ * that start the fake agent, and the config.json entries that put them in place of the real
+ * Claude Code and Codex. The fake agents keep their records under `agentHome`.
+ */
+export function fakeAgentProfiles(dir: string, agentHome: string): Record<string, unknown>[] {
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  return (['claude', 'codex'] as const).map((name) => {
+    const command = path.join(bin, IS_WINDOWS ? `${name}.cmd` : name);
+    if (IS_WINDOWS) fs.writeFileSync(command, `@"${process.execPath}" "${FAKE_AGENT}" %*\r\n`);
+    else fs.writeFileSync(command, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AGENT}" "$@"\n`, { mode: 0o755 });
+    return { id: name, name: name === 'claude' ? 'Claude Code' : 'Codex CLI', kind: 'agent', command, env: { FAKE_AGENT: name, FAKE_AGENT_HOME: agentHome } };
+  });
 }
 
 export async function http<T = unknown>(

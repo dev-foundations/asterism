@@ -6,8 +6,9 @@ uses like a password for that machine.
 ## What it never does
 
 - It never calls an LLM API, uses an agent SDK, or runs agents headless (`claude -p`,
-  `codex exec`). The only agent invocation besides the interactive session is
-  `<cli> --version`, used to show the installed version.
+  `codex exec`). Agents always run as interactive sessions, with your arguments plus the
+  ones that choose the conversation (see *Resuming conversations*). The only other agent
+  invocation is `<cli> --version`, used to show the installed version.
 - It never reads, proxies or stores provider traffic, API keys, OAuth tokens or
   subscriptions. Each CLI talks to its provider directly, with its own credentials, from
   the machine it runs on.
@@ -75,6 +76,29 @@ whether `node` may accept incoming connections). Tailscale ACLs can narrow it fu
 - The folder browser lists folder names only, and only for authenticated callers, who
   could open a shell anyway.
 
+**Resuming conversations**
+
+So that Resume continues a session's own conversation, the machine that runs the session
+learns that conversation's id, and only that:
+- **What it adds when launching.** Claude Code: `--session-id <a new random id>` (unless your
+  arguments already choose a conversation), `--resume <id>` to continue it, `--resume` for
+  its list. Codex: `resume <id>`, or `resume` for its list.
+- **Claude Code.** While a session runs, its process record `~/.claude/sessions/<pid>.json`,
+  keeping only `sessionId`, `cwd` and `startedAt`. When Claude Code was started through a
+  wrapper (an npm `claude.cmd`), the other `<pid>.json` records there, to find it. Never the
+  `.key` files in that folder, and never the conversations in `~/.claude/projects`.
+- **Codex.** The first line of the conversation files Codex started while the session ran
+  (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, chosen by the start time in their
+  name), keeping only the id, the folder and whether it is an interactive conversation
+  (`source`); files of other folders are then ignored. That line also holds Codex's own
+  instructions; they are parsed in memory and dropped. The rest of the file, the
+  conversation, is never read.
+- **Enter.** The service notes when Enter is pressed in a session (never what was typed).
+  The times stay in memory; only whether it happened is saved with the session, to know
+  whether its conversation may have begun.
+- **Where the id stays.** In `sessions.json` on that machine. Hubs only learn what Resume
+  will do (`exact`, `list` or `fresh`), never the id.
+
 **File previews**
 
 - A previewed page runs on its own site, `p<label>.localhost`, never on the UI's
@@ -114,7 +138,7 @@ whether `node` may accept incoming connections). Tailscale ACLs can narrow it fu
 |---|---|
 | `config.json` | Port, tokens, identity-check mode, custom agents |
 | `machines.json` | Machines this hub manages, with their host tokens |
-| `sessions.json` | Session names, agents, folders, timestamps (no terminal content) |
+| `sessions.json` | Session names, agents, folders, timestamps, the id of each agent session's conversation (no terminal content) |
 | `workspace.json` | Tabs and split layout |
 | `daemon.json` | How to restart the service (used by the desktop app) |
 | `preview.key` | Key that gives each previewed folder its own stable address |

@@ -9,7 +9,7 @@ import xtermHeadless from '@xterm/headless';
 import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import nodePty from 'node-pty';
 import type { IPty } from 'node-pty';
-import type { AgentKind, AttachServerMessage, SessionActivity, SessionInfo, SessionStatus } from '../shared/protocol.ts';
+import type { AgentKind, AttachServerMessage, ResumeMode, SessionActivity, SessionInfo, SessionStatus } from '../shared/protocol.ts';
 import type { LaunchSpec } from './agents.ts';
 import type { Env } from './env.ts';
 import type { Logger } from './logger.ts';
@@ -73,6 +73,18 @@ export interface SessionMeta {
   createdAt: number;
   /** Set while archived (persisted with the record). */
   archivedAt?: number;
+  /** The agent's conversation in this session (agents with a resume recipe; persisted). */
+  conversation?: ConversationState;
+}
+
+export interface ConversationState {
+  /** Claude Code's session id or Codex's thread id, once known. Never leaves this machine. */
+  id?: string;
+  /**
+   * False only while Asterism is sure nothing was said in it yet: no Enter typed, no first
+   * message in the arguments, not continued from an earlier conversation.
+   */
+  mayHaveContent: boolean;
 }
 
 export interface Size {
@@ -205,6 +217,12 @@ export class Session extends EventEmitter<SessionEvents> {
   lastInputAt?: number;
   cols: number;
   rows: number;
+  /** What Resume would do now (given by the session manager for agents with a resume recipe). */
+  resumeMode?: () => ResumeMode | undefined;
+  /** When Enter was pressed during this run (a Codex conversation starts at such a moment). */
+  readonly enterTimes: number[] = [];
+  /** When Resume last fell back to the agent's list because the conversation was gone. */
+  resumeFailedAt?: number;
 
   private pty?: IPty;
   private terminating?: { pty: IPty; done: Promise<void> };
@@ -222,7 +240,12 @@ export class Session extends EventEmitter<SessionEvents> {
   private changeScheduled = false;
   private disposed = false;
 
-  constructor(meta: SessionMeta, size: Size, opts: SessionOptions, previous?: { exitReason: string; exitCode?: number; exitedAt?: number }) {
+  constructor(
+    meta: SessionMeta,
+    size: Size,
+    opts: SessionOptions,
+    previous?: { exitReason: string; exitCode?: number; exitedAt?: number; startedAt?: number; next?: string },
+  ) {
     super();
     this.meta = meta;
     this.opts = opts;
@@ -234,6 +257,7 @@ export class Session extends EventEmitter<SessionEvents> {
       this.exitReason = previous.exitReason;
       this.exitCode = previous.exitCode;
       this.exitedAt = previous.exitedAt;
+      this.startedAt = previous.startedAt;
     }
     this.term = new Terminal({
       cols,
@@ -248,7 +272,7 @@ export class Session extends EventEmitter<SessionEvents> {
     this.term.loadAddon(new Unicode11Addon() as never);
     this.term.unicode.activeVersion = '11';
     this.installParserHooks();
-    if (previous) this.writeLocal(`\x1b[2m${previous.exitReason}. Restart to launch it again.\x1b[0m\r\n`);
+    if (previous) this.writeLocal(`\x1b[2m${previous.exitReason}. ${previous.next ?? 'Restart to launch it again.'}\x1b[0m\r\n`);
   }
 
   private installParserHooks(): void {
@@ -311,6 +335,8 @@ export class Session extends EventEmitter<SessionEvents> {
       lastOutputAt: this.lastOutputAt,
       lastInputAt: this.lastInputAt,
       archivedAt: this.meta.archivedAt,
+      resume: this.resumeMode?.(),
+      resumeFailedAt: this.resumeFailedAt,
     };
   }
 
@@ -326,6 +352,7 @@ export class Session extends EventEmitter<SessionEvents> {
     this.exitCode = undefined;
     this.exitReason = undefined;
     this.exitedAt = undefined;
+    this.enterTimes.length = 0;
     let p: IPty;
     try {
       p = nodePty.spawn(launch.file, launch.args, {
@@ -356,14 +383,16 @@ export class Session extends EventEmitter<SessionEvents> {
     this.emitChanged();
   }
 
-  /** Relaunch the same program in the same session after it exited. */
-  restart(launch: LaunchSpec, env: Env): void {
+  /** Relaunch the program in the same session after it exited; `label` marks the boundary. */
+  restart(launch: LaunchSpec, env: Env, label = 'restarted'): void {
     if (this.pty) throw new Error('Session is still running');
-    // Leave whatever modes the previous program left behind, then mark the boundary.
+    // Leave whatever modes the previous program left behind, then mark the boundary. ?1047l
+    // leaves the alternate screen without restoring a saved cursor (?1049l would jump to the
+    // top when the program never entered it, and the next lines would overwrite old ones).
     this.cursorHidden = false;
     this.writeLocal(
-      '\x1b[?1049l\x1b[!p\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[0m\r\n' +
-        `\x1b[2m── restarted ${new Date().toLocaleString()} ──\x1b[0m\r\n`,
+      '\x1b[?1047l\x1b[!p\x1b[?25h\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[0m\r\n' +
+        `\x1b[2m── ${label} ${new Date().toLocaleString()} ──\x1b[0m\r\n`,
     );
     this.attention = false;
     this.notice = undefined;
@@ -581,6 +610,15 @@ export class Session extends EventEmitter<SessionEvents> {
         this.attention = false;
         this.notice = undefined;
         this.emitChanged();
+      }
+      if (/[\r\n]/.test(data)) {
+        this.enterTimes.push(now);
+        if (this.enterTimes.length > 200) this.enterTimes.splice(0, this.enterTimes.length - 200);
+        // Enter may have sent a first message: from now on the conversation may have something to continue.
+        if (this.meta.conversation && !this.meta.conversation.mayHaveContent) {
+          this.meta.conversation.mayHaveContent = true;
+          this.emitChanged();
+        }
       }
     }
     this.pty.write(data);

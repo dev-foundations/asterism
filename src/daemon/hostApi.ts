@@ -20,6 +20,7 @@ import {
   type HostInfo,
   type OsInfo,
   type ResolveFileRequest,
+  type RestartSessionRequest,
   type SessionInfo,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
@@ -45,7 +46,7 @@ export interface HostApiDeps {
 
 const MAX_INPUT_CHARS = 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
-const FEATURES: HostFeature[] = ['archive', 'files'];
+const FEATURES: HostFeature[] = ['archive', 'files', 'resume'];
 
 export function windowsBuild(): number {
   const m = /^\d+\.\d+\.(\d+)/.exec(os.release());
@@ -141,7 +142,11 @@ export function createHostApi(deps: HostApiDeps) {
     .add('POST', '/host/v1/sessions', async ({ req }) => sessions.create(await readJsonBody<CreateSessionRequest>(req)))
     .add('GET', '/host/v1/sessions/:id', ({ params }) => sessions.get(params.id!).info)
     .add('PATCH', '/host/v1/sessions/:id', async ({ req, params }) => sessions.update(params.id!, await readJsonBody<UpdateSessionRequest>(req)))
-    .add('POST', '/host/v1/sessions/:id/restart', ({ params }) => sessions.restart(params.id!))
+    .add('POST', '/host/v1/sessions/:id/restart', async ({ req, params }) => {
+      // Hubs before 0.7.0 send no body: the program is launched again as before.
+      const body = req.headers['content-type'] ? await readJsonBody<RestartSessionRequest>(req) : {};
+      return sessions.restart(params.id!, body.mode === 'resume' || body.mode === 'new' ? body.mode : 'restart');
+    })
     .add('POST', '/host/v1/sessions/:id/terminate', ({ params }) => sessions.terminate(params.id!))
     .add('POST', '/host/v1/sessions/:id/archive', async ({ req, params }) =>
       sessions.archive(params.id!, (await readJsonBody<ArchiveSessionRequest>(req)).force === true),

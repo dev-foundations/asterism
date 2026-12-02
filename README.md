@@ -19,8 +19,9 @@ never types for the agent.
   managed from several others. See online/offline status, latency, OS and which agents
   are installed.
 - **Sessions**: create (agent, machine, project, working folder, name), rename, move to
-  another project, group by machine or project, reconnect, stop, restart, archive
-  (restore later) and delete. Claude Code and Codex CLI work out of the box, with
+  another project, group by machine or project, reconnect, stop, archive (restore later)
+  and delete. **Resume** a stopped Claude Code or Codex session and it continues its own
+  conversation, even when several share a folder; or start a **New conversation**. Claude Code and Codex CLI work out of the box, with
   PowerShell and Command Prompt on Windows and your login shell (zsh) on a Mac; any other
   CLI can be added in `config.json`.
 - **Workspace**: tabs and split panes (side by side or stacked, resizable and
@@ -101,9 +102,12 @@ on Windows and `/bin/sh` on macOS.
 | `test/integration/persistence.test.ts` | A program keeps running with no viewer and is reattached as the same process; shell state survives a dropped connection; restored screen and scrollback are identical; the same through the hub; ephemeral sessions; session records survive a service restart |
 | `test/integration/remote.test.ts` | A hub adds a machine by name, getting its token from the machine when Tailscale vouches for the hub (refused otherwise); a machine joins a hub in one request; a hub adds a second daemon by pairing code (token auth), drives its sessions, survives link drops, shows it offline and back online, removes it; token rotation locks out the old token, closes sockets opened with it and keeps this PC online; tokens or hosts that cannot form a request are refused; wrong tokens, non-tailnet callers, cross-site pages, DNS rebinding and off-site sign-in redirects are refused; malformed requests and WebSocket upgrades get 400; sign-in sets an HttpOnly SameSite cookie |
 | `test/integration/archive.test.ts` | A working session is archived only when the caller confirms (409 otherwise), then its program stops; idle and stopped sessions are archived at once; restore brings a session back stopped with its screen; restarting an archived session restores it; the same through the hub; archived sessions, temporary ones included, survive a service restart |
+| `test/integration/resume.test.ts` | With a fake Claude Code and Codex that keep conversations as they do: each session continues its own conversation, even two in one folder; a session nobody typed in starts afresh with a new id, and one that got a message without a keystroke (Remote Control) is continued; `/clear` and a pick from the list are followed; a conversation that cannot be continued opens the agent's list; New conversation drops the arguments that pick a conversation; a hub without a mode gets the old Restart and the hub passes the mode on; Codex's conversation is found after its first message and resumed with `resume <id>`; two Codex sessions in one folder get the list; conversations survive a service restart, older sessions get the list |
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten |
+| `test/unit/resume.test.ts` | Which commands get Claude Code's or Codex's resume rules, custom rules, where the arguments go, the arguments that already choose a conversation, UUIDv7 times, Claude Code's process records (never its `.key` files) and Codex's conversation files (id, folder and source only) |
 | `test/unit/platforms.test.ts` | Where data lives per OS; on a Mac, the login shell's environment without the shell's own state or nested-session markers, a UTF-8 locale, the fallback PATH, the probe's output parsing, and a shell that hangs; built-in shells per OS; finding the Tailscale CLI on a Mac; Mac paths in breadcrumbs and shortened paths; the macOS archive keeps permissions and long paths; on a Mac also node-pty's helper and staying awake while sessions run |
+| `test/e2e/resume.test.ts` | A stopped agent session shows Resume and New conversation (its pane and its menu), a stopped shell Restart; Resume continues the conversation |
 | `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, archived sessions only on the Archive page (after Projects in the icon bar), which restores them and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines, switching to an agent the other machine has |
 
 ## Layout
@@ -125,8 +129,10 @@ docs/                    INSTALL, ARCHITECTURE, SECURITY
   supports both; Linux needs a systemd user service, an installer and node-pty binaries
   built for it). No desktop window on a Mac: the UI opens in the browser.
 - Sessions end when the service on their machine stops, you sign out or the machine
-  reboots. They are listed as stopped with a one-click restart; `claude --continue` or
-  `codex resume` in *Extra arguments* brings the conversation back.
+  reboots (an update stops it too). They are listed as stopped, and **Resume** continues
+  each agent's own conversation; when Asterism cannot tell which one it was (two Codex
+  sessions in one folder at the same time, sessions from before 0.7.0), the agent's list
+  opens instead.
 - A remote machine needs a signed-in user; a locked screen is fine.
 - Tested on Windows 11 Pro (build 26200) and macOS 26.7 (Apple Silicon). Windows 10 1809+,
   Server 2019+ and macOS 13.5 to 15 should work but have not been tried.

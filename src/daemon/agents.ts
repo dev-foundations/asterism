@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentInfo, AgentKind } from '../shared/protocol.ts';
 import type { CustomAgentConfig } from './config.ts';
+import { placeArgs, recipeFor, type ResumeRecipe } from './conversations.ts';
 import { loginShell, type Env } from './env.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
@@ -17,6 +18,8 @@ export interface AgentProfile {
   /** Tried in order when `command` is not found (e.g. pwsh -> powershell). */
   fallbackCommands?: string[];
   env?: Record<string, string>;
+  /** How this agent continues one of its conversations (Claude Code, Codex); none for shells. */
+  resume?: ResumeRecipe;
 }
 
 /**
@@ -27,8 +30,8 @@ export interface AgentProfile {
  */
 export function builtinAgents(platform: NodeJS.Platform = process.platform, shell = platform === 'win32' ? '' : loginShell(platform)): AgentProfile[] {
   const agents: AgentProfile[] = [
-    { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [] },
-    { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [] },
+    { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [], resume: recipeFor('claude', 'claude') },
+    { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [], resume: recipeFor('codex', 'codex') },
   ];
   if (platform === 'win32') {
     agents.push(
@@ -147,6 +150,10 @@ export class AgentRegistry {
         command: c.command,
         args: c.args ?? [],
         env: c.env,
+        // The recipe named in config.json, else the built-in one when the command is claude or codex
+        // (or when this entry changes the built-in Claude Code or Codex profile).
+        resume:
+          (c.kind ?? base?.kind) === 'shell' ? undefined : (recipeFor(c.command, c.resume) ?? (c.resume === undefined ? base?.resume : undefined)),
       });
     }
     this.list = [...merged.values()];
@@ -168,7 +175,8 @@ export class AgentRegistry {
     return undefined;
   }
 
-  launchFor(profile: AgentProfile, extraArgs: string[], env: Env): LaunchSpec {
+  /** `conversation`: the resume recipe's arguments for this launch, placed as the recipe says. */
+  launchFor(profile: AgentProfile, extraArgs: string[], env: Env, conversation: string[] = []): LaunchSpec {
     const resolved = this.resolve(profile, env);
     if (!resolved) {
       throw new HttpError(
@@ -177,7 +185,7 @@ export class AgentRegistry {
         'agent-not-found',
       );
     }
-    return buildLaunch(resolved, [...profile.args, ...extraArgs], env);
+    return buildLaunch(resolved, placeArgs(profile.resume, [...profile.args, ...extraArgs], conversation), env);
   }
 
   /** Availability + version of every profile; versions are cached per binary. */

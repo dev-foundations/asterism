@@ -46,14 +46,18 @@ in, flash the taskbar, and match its title bar to the UI's theme.
 ## Session lifecycle
 
 ```
-create ──► starting ──► running ──(program exits / Stop)──► exited ──(Restart)──► running
+create ──► starting ──► running ──(program exits / Stop)──► exited ──(Resume / New conversation / Restart)──► running
                            │                                  │  ▲
                            │                         Archive  │  │ Restore (stays exited)
                            │                                  ▼  │
-                           │                              archived ──(Restart)──► running
+                           │                              archived ──(Resume / Restart)──► running
                            │                                  │
                            └── viewers attach / detach ───────┴── Delete ──► gone
 ```
+
+An agent session (Claude Code, Codex) is launched again with **Resume** (its own
+conversation) or **New conversation**; a shell with **Restart**. See *Resuming
+conversations* below.
 
 - **Viewers.** Any number of viewers (WebSockets) can attach. On attach the service takes
   a snapshot of the headless terminal *at the current stream position*: `term.write('',
@@ -86,21 +90,23 @@ create ──► starting ──► running ──(program exits / Stop)──�
   machine. Closing the UI, network loss, sleep on the viewing PC or a hub restart
   elsewhere do not affect them. If the service stops, you sign out or the PC reboots,
   Windows closes the consoles. The session records stay (`sessions.json`) and reappear as
-  stopped with Restart. Scrollback is kept in memory only.
+  stopped, with Resume for agents (their conversations are remembered) and Restart for
+  shells. Scrollback is kept in memory only.
 
 ## Protocol
 
 Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
 
 - Host API (`/host/v1`, bearer `hostToken`): `GET info`, `GET|POST sessions`,
-  `GET|PATCH|DELETE sessions/:id`, `POST sessions/:id/restart|terminate`,
+  `GET|PATCH|DELETE sessions/:id`, `POST sessions/:id/restart` (`{mode: 'resume' | 'new'}`;
+  no mode launches the saved command as before 0.7.0), `POST sessions/:id/terminate`,
   `POST sessions/:id/archive` (`{force}`; 409 `session-working` without it) and
   `POST sessions/:id/restore`, `GET sessions/:id/transcript`, `GET fs?path=`,
   `POST files/resolve` (`{candidates}`: the longest that is a file) and
   `GET|HEAD files?root&path[&only]` (one file of a folder, read-only, with byte ranges).
   WebSockets: `events` (hello + session changes) and `sessions/:id/attach?cols&rows`.
   `info.features` lists what a host can do beyond protocol 1 (`archive` from 0.5.0,
-  `files` from 0.7.0), so
+  `files` and `resume` from 0.7.0), so
   a hub can manage machines on older versions without a protocol bump.
 - Attach socket: JSON text frames for control (`attached`, `reset`, `resize`, `session`,
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
@@ -111,6 +117,39 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
   shared between the desktop app and the browser. `POST /api/machines/:mid/previews`
   (`{candidates}`) resolves a file on that machine and returns its preview address.
+
+## Resuming conversations
+
+Claude Code and Codex keep their conversations themselves, several per folder. The host
+remembers which one belongs to each session (`conversation` in `sessions.json`, on that
+machine only; hubs see just `resume: exact | list | fresh`), so Resume continues that one and
+never "the latest in this folder" (`claude -c`, `codex resume --last`). Each agent has a
+recipe ([`src/daemon/conversations.ts`](../src/daemon/conversations.ts)); custom agents can
+name one or bring their own (`resume` in `config.json`).
+
+| | Claude Code | Codex |
+|---|---|---|
+| New conversation | `--session-id <new uuid>` (documented): the host chooses the id | Its own id (a UUIDv7, made when the program starts) |
+| Learning the id | Its process record `~/.claude/sessions/<pid>.json` (`sessionId`), read every 3 s while it runs, so `/clear`, `/resume` and a pick from its list are followed. Through an npm `.cmd` shim the pid differs: the record with the host's id, or the only new one in the folder | The conversation file Codex writes at the first message, `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`: its first line gives the folder and `source: cli`, its id the start time. It must have begun when this session's program started or at an Enter in it, and no other Codex session in the folder may match it too |
+| Resume | `--resume <id>` after the other arguments | `resume <id>` before them (a subcommand) |
+| Not known | `--resume` alone: its list for the folder | `resume` alone: its list for the folder |
+
+- **A known id is always tried**, even if nothing was typed in the session: Claude Code's
+  Remote Control can add messages from claude.ai or a phone.
+- **Nothing to continue.** If that resume ends by itself within 15 s with an error and no
+  Enter was pressed in the session (nor a first message given in its arguments), the
+  conversation never had a message (`claude --resume <id>` says "No conversation found"):
+  the agent starts again with a new id, quietly. A Codex session before its first message
+  has no id yet and simply starts again.
+- **Gone.** Otherwise, the conversation was deleted or moved: the host forgets the id,
+  opens the agent's list, and sets `resumeFailedAt` so the UI can say why (on Windows the
+  new console clears the screen).
+- **Arguments.** The session's own arguments are kept, except the ones that already
+  choose a conversation (`--continue`, `--resume`, `--session-id`, `--fork-session`; a
+  Codex `resume` or `fork` subcommand), which Resume and New conversation replace. Created
+  with such arguments, a session runs them as typed and its conversation is learnt as above.
+- **When the service stops**, the host reads the records one last time before closing the
+  consoles: Claude Code deletes its record when it exits.
 
 ## File previews
 

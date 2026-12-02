@@ -150,6 +150,26 @@ export function archiveBlocker(machine: MachineView | undefined): string | undef
   return undefined;
 }
 
+/**
+ * A stopped agent session offers Resume (its own conversation) and New conversation when its
+ * machine runs Asterism 0.7.0 or later; shells, and sessions on older machines, offer Restart.
+ */
+export function offersResume(session: SessionInfo | undefined, machine: MachineView | undefined): boolean {
+  return !!session?.resume && session.agentKind === 'agent' && !!machine?.info?.features?.includes('resume');
+}
+
+/** What Resume does for this session, for its tooltip. */
+export function resumeTitle(session: SessionInfo): string {
+  switch (session.resume) {
+    case 'exact':
+      return `Continue this session's conversation with ${session.agentName}`;
+    case 'list':
+      return `This session's conversation isn't known: choose it from ${session.agentName}'s list for this folder`;
+    default:
+      return `Nothing was said in it yet: start ${session.agentName} again`;
+  }
+}
+
 /** The project a session belongs to: the one set for it, or its folder's name. */
 export function projectOf(s: SessionInfo): string {
   return s.group || folderName(s.cwd);
@@ -232,6 +252,8 @@ export function errorToast(title: string, err: unknown): void {
 // ------------------------------------------------------------------ hub events
 
 const attentionSeen = new Map<string, boolean>();
+/** The last resumeFailedAt seen per session, so a failed Resume is announced once. */
+const resumeFailSeen = new Map<string, number | undefined>();
 let baselineSeen = false;
 let activitySeq = 0;
 
@@ -335,6 +357,9 @@ function recordActivity(prev: MachineView[], next: MachineView[]): void {
       if (!q) found.push({ tone: 'success', text: `${s.name} started`, detail: `${s.agentName} on ${m.name}`, ref });
       else if (q.status !== 'exited' && s.status === 'exited') found.push({ tone: 'neutral', text: `${s.name} stopped`, detail: exitLabel(s), ref });
       else if (q.status === 'exited' && s.status !== 'exited') found.push({ tone: 'success', text: `${s.name} restarted`, detail: m.name, ref });
+      if (q && s.resumeFailedAt && s.resumeFailedAt !== q.resumeFailedAt) {
+        found.push({ tone: 'warning', text: `${s.name}: conversation not found`, detail: `${s.agentName} no longer has it (deleted or moved): choose it from its list`, ref });
+      }
       if (q && !q.attention && s.attention && s.status !== 'exited') found.push({ tone: 'warning', text: `${s.name} needs you`, detail: s.notice, ref });
     }
     for (const q of p.sessions) if (!m.sessions.some((s) => s.id === q.id)) found.push({ tone: 'neutral', text: `${q.name} deleted`, detail: m.name });
@@ -363,6 +388,23 @@ function afterMachinesChanged(): void {
       const text = session.notice ?? `${session.agentName} on ${machine.name}`;
       toast({ kind: 'attention', title, text, action: { label: 'Open', run: () => openSession(ref) } }, 12_000);
       if (settings.notifications && (document.hidden || !document.hasFocus())) void notify(title, text, () => openSession(ref));
+    }
+    // Resume found the conversation gone and opened the agent's list instead: say why (the new
+    // console clears the screen on Windows, so the agent's own message does not stay visible).
+    // A failure from before this window opened is not news.
+    const failedAt = session.resumeFailedAt;
+    const known = resumeFailSeen.has(key);
+    const last = resumeFailSeen.get(key);
+    resumeFailSeen.set(key, failedAt);
+    if (known && failedAt && failedAt !== last) {
+      toast(
+        {
+          kind: 'info',
+          title: `${session.name}: conversation not found`,
+          text: `${session.agentName} no longer has it (deleted or moved), so its list of conversations for this folder is open: choose one there.`,
+        },
+        12_000,
+      );
     }
   }
   setAttention(count);
@@ -773,12 +815,13 @@ export async function createSession(machineId: string, req: CreateSessionRequest
   return info;
 }
 
-export async function restartSession(ref: SessionRef): Promise<void> {
+/** Launch a stopped session again: `resume` its conversation, start a `new` one, or (shells) restart. */
+export async function restartSession(ref: SessionRef, mode?: 'resume' | 'new'): Promise<void> {
   try {
-    await api.restartSession(ref.machineId, ref.sessionId);
+    await api.restartSession(ref.machineId, ref.sessionId, mode);
     existingController(ref)?.activate();
   } catch (err) {
-    errorToast('Could not restart the session', err);
+    errorToast(mode === 'resume' ? 'Could not resume the session' : mode === 'new' ? 'Could not start a new conversation' : 'Could not restart the session', err);
   }
 }
 

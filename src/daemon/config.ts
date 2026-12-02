@@ -14,6 +14,12 @@ export interface CustomAgentConfig {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  /**
+   * How Resume continues this agent's conversation: "claude" or "codex" (the built-in recipes),
+   * false for none, or { pin?, exact, list, at? } with {id} where the conversation id goes.
+   * Default: the built-in recipe when the command is claude or codex.
+   */
+  resume?: unknown;
 }
 
 export interface DaemonConfig {

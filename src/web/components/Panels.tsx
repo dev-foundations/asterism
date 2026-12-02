@@ -44,7 +44,9 @@ import {
   machineById,
   openSession,
   projectOf,
+  offersResume,
   restartSession,
+  resumeTitle,
   sessionByRef,
   showDialog,
   stoppedArchivable,
@@ -547,6 +549,10 @@ function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef;
         {running ? (
           <button className="btn small" disabled={!online} onClick={() => terminateSession(sessionRef)}>
             <Square size={13} /> Stop
+          </button>
+        ) : offersResume(session, machine) ? (
+          <button className="btn small" disabled={!online} title={resumeTitle(session)} onClick={() => void restartSession(sessionRef, 'resume')}>
+            <Play size={13} /> Resume
           </button>
         ) : (
           <button className="btn small" disabled={!online} onClick={() => void restartSession(sessionRef)}>

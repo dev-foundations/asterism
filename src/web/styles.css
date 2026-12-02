@@ -1854,8 +1854,9 @@ button.status-item:hover {
 
 .pane-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 10px;
   padding: 6px 10px;
   border-top: 1px solid var(--border);
   background: var(--bg-elev-2);
