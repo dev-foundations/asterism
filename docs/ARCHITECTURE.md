@@ -244,9 +244,17 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
   binary needs no newer glibc or C++ runtime (`symbolVersions.ts`; a list with no glibc
   version means the listing failed, and is refused too), and caches it. On Linux, node-pty
   calls `forkpty` directly, so there is no `spawn-helper`.
-- **Packaging**: as for the Mac, a tarball that carries the official Node.js release;
-  `install.sh` unpacks it on the server after checking its checksum, then checks that
-  the terminal library loads.
+- **Packaging**: as for the Mac, a tarball that carries the official Node.js release.
+- **Updates**: `install.sh` prepares the new copy beside the installed one (the runtime's
+  checksum, the app runs, the terminal library loads) and reads `config.json` as JSON
+  before it stops anything. It finds a running service by systemd, by `daemon.json` and by
+  the port (never through a proxy), and refuses when it runs inside one of its sessions
+  (its cgroup, or the service among its parent processes). After the stop it swaps the
+  folders; the previous copy, `config.json` and the unit are kept until the new version
+  answers, and put back, with the service started again if it ran, when it does not, also
+  after Ctrl-C or a dropped SSH connection. The Mac's `install.sh` follows the same order
+  up to the swap (launchd's "loaded" is not "running", so it asks `daemon.json` and the
+  port); there the previous copy is kept and the installer prints how to put it back.
 
 ## Extending
 

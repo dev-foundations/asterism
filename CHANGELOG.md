@@ -42,6 +42,15 @@
     program for a session that no longer existed. Two at once now answer the second with
     *Session is still running* instead of an internal error.
   - `install.sh --port` or `--hub` without a value says what is missing (Mac and Linux).
+  - Updating with `install.sh` (Mac and Linux) checks the package, `config.json` and the
+    port before it stops anything; a download cut short, or a runtime that cannot run there,
+    used to end every session and then stop the update. A running service is now also found
+    with `http_proxy` set (curl sent `127.0.0.1` to the proxy), after the port in
+    `config.json` was changed, and whatever the file's indentation; it used to be stopped
+    without asking. The previous copy is removed only once the new version answers: on
+    Linux the installer puts it back, and starts it again if it was running, when the new
+    one does not start or the installer is interrupted; on a Mac it says how to put it back.
+    Run from a session in Asterism, which the update would stop, the installer refuses.
   - `sessions.json` is written only when what it holds changes, not at every change of a
     session's status.
   - SECURITY.md: the steps for a leaked `uiToken` now work (the old ones left the token

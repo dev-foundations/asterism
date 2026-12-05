@@ -16,6 +16,8 @@
 #     CLI sees what it sees in Terminal: your PATH, your login, your config;
 #   - links the `asterism` command into ~/.local/bin;
 #   - starts the service and prints the name to add on the PC you work from.
+# An update checks the new copy before it stops the running one; if the new one does not
+# start, the previous one is kept and the installer says how to go back to it.
 set -euo pipefail
 
 LABEL="io.github.dev-foundations.asterism" # also in src/daemon/macos.ts
@@ -54,7 +56,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) die "unknown option: $1 (see --help)" ;;
@@ -82,41 +84,67 @@ fi
 case "$HERE/" in "$APP_HOME/"*) die "run the install.sh of the extracted release, not the installed copy" ;; esac
 VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/app/package.json" | head -n 1)"
 
-healthy() { curl -fsS -m 2 "http://127.0.0.1:$1/healthz" 2>/dev/null | grep -q '"app":"asterism"'; }
-config_value() { # config_value <key> <default>: a top-level number or boolean in config.json
-  local v
-  v="$(sed -n "s/^  \"$1\": *\([0-9a-z]*\).*/\1/p" "$DATA_DIR/config.json" 2>/dev/null | head -n 1)"
-  printf '%s' "${v:-$2}"
+# Never through a proxy: with http_proxy set and no no_proxy, curl would send 127.0.0.1 to it.
+# grep reads the whole answer (with -q it could stop curl early, a failure under pipefail).
+health() { curl --noproxy '*' -fsS -m 2 "http://127.0.0.1:$1/healthz" 2>/dev/null | grep '"app":"asterism"'; }
+healthy() { health "$1" >/dev/null; }
+port_pid() { health "$1" | sed -n 's/.*"pid":\([0-9]*\).*/\1/p'; }
+# Is this an Asterism service process of this user (running main.js serve)? With a second
+# argument, also one run from that main.js.
+asterism_pid() { # asterism_pid <pid> [<main.js>]
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+  kill -0 "$1" 2>/dev/null || return 1
+  case "$(ps -ww -p "$1" -o command= 2>/dev/null || true)" in
+    *"${2:-dist/daemon/main.js} serve"*) return 0 ;;
+  esac
+  return 1
+}
+# A top-level value of a JSON file, read with Node whatever its layout; the default when the
+# file or the key is missing. JS is the node to use: the new copy's until it is in place.
+json_value() { # json_value <file> <key> <default>
+  "$JS" -e '
+    const [file, key, fallback] = process.argv.slice(1);
+    let v;
+    try { v = JSON.parse(require("fs").readFileSync(file, "utf8").trimStart())[key]; } catch {}
+    process.stdout.write(v === undefined || v === null ? fallback : String(v));
+  ' "$1" "$2" "$3"
+}
+json_broken() { # the file exists and is not JSON
+  [ -e "$1" ] && ! "$JS" -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").trimStart())' "$1" 2>/dev/null
 }
 
-# ------------------------------------------------------------------ stop a running copy
-CURRENT_PORT="$(config_value port 7420)"
-if healthy "$CURRENT_PORT"; then
-  if [ "$FORCE" -ne 1 ]; then
-    if [ -t 0 ]; then
-      read -r -p "Asterism is running. Updating restarts it and ends the sessions running on this Mac. Continue? [y/N] " answer
-      case "$answer" in y | Y | yes | s | S | si) ;; *) die "cancelled; nothing was changed" ;; esac
-    else
-      die "Asterism is running. Run again with --force to update it (the sessions running on this Mac end)."
-    fi
-  fi
-  step "Stopping the running service"
-fi
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-if healthy "$CURRENT_PORT"; then
-  # A copy started without launchd (asterism start, asterism serve).
-  if [ -x "$APP_HOME/asterism" ]; then "$APP_HOME/asterism" stop >/dev/null 2>&1 || true; fi
-  for _ in $(seq 1 40); do healthy "$CURRENT_PORT" || break; sleep 0.25; done
-  if healthy "$CURRENT_PORT"; then die "another Asterism, not installed in $APP_HOME, is using port $CURRENT_PORT. Stop it and try again; nothing was changed."; fi
-fi
-
-# ------------------------------------------------------------------ files
-step "Installing Asterism $VERSION into $APP_HOME"
-NODE_TGZ="$(ls "$HERE"/runtime/node-v*-darwin-*.tar.gz 2>/dev/null | head -n 1)"
-[ -n "$NODE_TGZ" ] || die "the bundled Node.js runtime is missing from $HERE/runtime"
-(cd "$HERE/runtime" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "the bundled Node.js runtime is damaged (checksum mismatch)"
-mkdir -p "$(dirname "$APP_HOME")"
+# ------------------------------------------------------------------ the new copy, checked before anything stops
+# Nothing outside the new copy changes until the running service is stopped, and the previous
+# copy is removed only once the new one answers.
 NEW="$APP_HOME.new.$$"
+OLD="$APP_HOME.old.$$"
+STAGE=prepare # prepare, stopped, swapped (the new copy is in place), finished
+on_exit() {
+  local status=$?
+  # A second Ctrl-C, or writing to a terminal that has gone, must not cut this short.
+  trap ':' HUP INT TERM
+  set +e
+  rm -rf "$NEW"
+  if [ "$STAGE" = stopped ] && [ -n "$RECORDED_PID$HEALTH_PID" ] && ! healthy "$CURRENT_PORT"; then
+    printf '\033[33m    %s\033[0m\n' "Asterism is stopped and was not updated. Start it again with: \"$APP_HOME/asterism\" start" >&2
+  fi
+  if [ "$STAGE" = swapped ] && [ -d "$OLD" ]; then
+    printf '\033[33m    %s\033[0m\n' "The previous version is kept in $OLD. To go back to it:" \
+      "  launchctl bootout $DOMAIN/$LABEL; rm -rf \"$APP_HOME\" && mv \"$OLD\" \"$APP_HOME\" && \"$APP_HOME/asterism\" start" >&2
+  fi
+  exit "$status"
+}
+trap on_exit EXIT
+# Ctrl-C or a closed terminal end the installer through on_exit too, with a failure status.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+step "Preparing Asterism $VERSION"
+NODE_TGZS=("$HERE"/runtime/node-v*-darwin-*.tar.gz)
+NODE_TGZ="${NODE_TGZS[0]}"
+[ -f "$NODE_TGZ" ] || die "the bundled Node.js runtime is missing from $HERE/runtime; nothing was changed"
+(cd "$HERE/runtime" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "the bundled Node.js runtime is damaged (checksum mismatch); nothing was changed"
+mkdir -p "$(dirname "$APP_HOME")"
 rm -rf "$NEW"
 mkdir -p "$NEW/runtime"
 cp -R "$HERE/app" "$NEW/app"
@@ -133,12 +161,73 @@ chmod 755 "$NEW/asterism" "$NEW/uninstall.sh" "$NEW/runtime/bin/node"
 chmod 755 "$NEW"/app/node_modules/node-pty/prebuilds/darwin-*/spawn-helper
 # A release downloaded with a browser is quarantined; the copy installed here is trusted.
 xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
-if [ -d "$APP_HOME" ]; then mv "$APP_HOME" "$APP_HOME.old.$$"; fi
+JS="$NEW/runtime/bin/node"
+"$JS" "$NEW/app/dist/daemon/main.js" version >/dev/null || die "this package does not run on this Mac (see the error above); nothing was changed"
+
+# ------------------------------------------------------------------ the running copy
+if json_broken "$DATA_DIR/config.json"; then
+  die "$DATA_DIR/config.json is not valid JSON (a hand edit?). Fix it, or move it away to start over with a new identity and tokens (other machines then add this Mac again); nothing was changed"
+fi
+CURRENT_PORT="$(json_value "$DATA_DIR/config.json" port 7420)"
+case "$CURRENT_PORT" in '' | *[!0-9]*) CURRENT_PORT=7420 ;; esac
+NEW_PORT="${PORT:-$CURRENT_PORT}"
+# The service's own record (daemon.json: its pid, also when config.json's port was edited
+# since) as well as the port. Being loaded in launchd is not running: "asterism stop" leaves
+# the LaunchAgent loaded.
+RECORDED_PID="$(json_value "$DATA_DIR/daemon.json" pid "")"
+asterism_pid "$RECORDED_PID" || RECORDED_PID=""
+HEALTH_PID="$(port_pid "$CURRENT_PORT" || true)"
+if [ "$HEALTH_PID" != "$RECORDED_PID" ] && ! asterism_pid "$HEALTH_PID" "$APP_HOME/app/dist/daemon/main.js"; then HEALTH_PID=""; fi
+LOADED=0
+if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then LOADED=1; fi
+OTHER_PID="$(port_pid "$NEW_PORT" || true)"
+if [ -n "$OTHER_PID" ] && [ "$OTHER_PID" != "$RECORDED_PID" ] && [ "$OTHER_PID" != "$HEALTH_PID" ]; then
+  die "another Asterism (pid $OTHER_PID), not the one installed in $APP_HOME, is using port $NEW_PORT. Stop it, or choose another port with --port; nothing was changed."
+fi
+if [ -n "$RECORDED_PID$HEALTH_PID" ]; then
+  # Run from a session of the service it updates, this installer would end with it, halfway.
+  pid=$$
+  for _ in $(seq 1 64); do
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    case "$pid" in '' | 0 | 1) break ;; esac
+    if [ "$pid" = "$RECORDED_PID" ] || [ "$pid" = "$HEALTH_PID" ]; then
+      die "this runs inside a session of Asterism, which the update stops, and this installer with it. Run it from Terminal or an SSH login instead; nothing was changed."
+    fi
+  done
+  if [ "$FORCE" -ne 1 ]; then
+    if [ -t 0 ]; then
+      read -r -p "Asterism is running. Updating restarts it and ends the sessions running on this Mac. Continue? [y/N] " answer
+      case "$answer" in y | Y | yes | s | S | si) ;; *) die "cancelled; nothing was changed" ;; esac
+    else
+      die "Asterism is running. Run again with --force to update it (the sessions running on this Mac end); nothing was changed."
+    fi
+  fi
+fi
+
+# ------------------------------------------------------------------ stop it
+if [ -n "$RECORDED_PID$HEALTH_PID" ] || [ "$LOADED" -eq 1 ]; then step "Stopping the running service"; fi
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+STAGE=stopped
+if asterism_pid "$RECORDED_PID" || asterism_pid "$HEALTH_PID"; then
+  # A copy started without launchd (asterism serve).
+  if [ -x "$APP_HOME/asterism" ]; then "$APP_HOME/asterism" stop >/dev/null 2>&1 || true; fi
+  for _ in $(seq 1 120); do
+    asterism_pid "$RECORDED_PID" || asterism_pid "$HEALTH_PID" || break
+    sleep 0.25
+  done
+  if asterism_pid "$RECORDED_PID" || asterism_pid "$HEALTH_PID"; then
+    die "Asterism did not stop within 30 seconds; the update was not installed. Run this installer again in a moment."
+  fi
+fi
+
+# ------------------------------------------------------------------ files
+step "Installing Asterism $VERSION into $APP_HOME"
+STAGE=swapped
+if [ -d "$APP_HOME" ]; then mv "$APP_HOME" "$OLD"; fi
 mv "$NEW" "$APP_HOME"
-rm -rf "$APP_HOME.old.$$"
 NODE="$APP_HOME/runtime/bin/node"
 MAIN="$APP_HOME/app/dist/daemon/main.js"
-"$NODE" "$MAIN" version >/dev/null || die "the installed copy does not run"
+JS="$NODE"
 
 mkdir -p "$BIN_DIR"
 ln -sf "$APP_HOME/asterism" "$BIN_DIR/asterism"
@@ -159,8 +248,8 @@ if [ -n "$PORT" ] || [ "$LOCAL_ONLY" -eq 1 ]; then
     fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
   ' "$DATA_DIR/config.json" "$PORT" "$LOCAL_ONLY"
 fi
-PORT="$(config_value port 7420)"
-REMOTE="$(config_value bindTailscale true)"
+PORT="$(json_value "$DATA_DIR/config.json" port 7420)"
+REMOTE="$(json_value "$DATA_DIR/config.json" bindTailscale true)"
 info "Data and logs: $DATA_DIR"
 info "Port: $PORT; remote access over Tailscale: $([ "$REMOTE" = true ] && echo on || echo off)"
 
@@ -204,9 +293,12 @@ else
   "$APP_HOME/asterism" start >/dev/null
 fi
 for _ in $(seq 1 60); do healthy "$PORT" && break; sleep 0.5; done
-healthy "$PORT" || die "the service did not start; see $DATA_DIR/logs/daemon.log and $DATA_DIR/logs/service.log"
-RUNNING="$(curl -fsS -m 2 "http://127.0.0.1:$PORT/healthz" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"
+healthy "$PORT" || die "Asterism $VERSION did not start; see $DATA_DIR/logs/daemon.log and $DATA_DIR/logs/service.log"
+RUNNING="$(health "$PORT" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' || true)"
 [ "$RUNNING" = "$VERSION" ] || die "port $PORT answers as Asterism $RUNNING, not $VERSION"
+# It runs: only now is the previous copy no longer needed.
+STAGE=finished
+rm -rf "$OLD"
 
 # ------------------------------------------------------------------ summary
 echo

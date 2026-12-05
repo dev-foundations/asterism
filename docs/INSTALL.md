@@ -326,14 +326,21 @@ Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 `install.ps1` the same way: it removes the old service, sign-in task, Start menu entry,
 PATH entry and firewall rule, and moves its settings, tokens and machines to Asterism.
 
-On a Mac, download the new release and run its `install.sh` the same way. It asks before
-stopping the running service; with nobody to answer (a script, no terminal) it stops only
-with `--force`. The sessions on that Mac end and show as stopped. Settings, tokens and
-machines are kept.
+On a Mac, download the new release and run its `install.sh` the same way, from Terminal or
+an SSH login: run from a session in Asterism, which the update stops, it refuses. It
+checks the new copy, `config.json` and the port first, and stops nothing if one of them is
+wrong. It asks before stopping the running service; with nobody to answer (a script, no
+terminal) it stops only with `--force`. The sessions on that Mac end and show as stopped.
+If the new version does not start, the previous copy is kept, and the installer prints
+the commands that put it back. Settings, tokens and machines are kept.
 
-On a Linux server, the same: download the new release and run its `install.sh`. It asks
-before stopping the running service; with nobody to answer (a script, no terminal) it
-stops only with `--force`. The sessions on that server end and show as stopped.
+On a Linux server, the same: download the new release and run its `install.sh` from an
+SSH login (from a session in Asterism it refuses). It checks the new copy, `config.json`
+and the port before it stops anything. It asks before stopping the running service; with
+nobody to answer (a script, no terminal) it stops only with `--force`. The sessions on that
+server end and show as stopped. If the new version does not start, or the installer is
+interrupted (Ctrl-C, the SSH connection dropping), it puts the previous version back as it
+was (its files, `config.json` and the service) and starts it again if it was running.
 Settings, tokens and machines are kept.
 
 ## Uninstall
