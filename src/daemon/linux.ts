@@ -29,12 +29,20 @@ export function userBusEnv(env: NodeJS.ProcessEnv = process.env, uid = process.g
  * Starts the service through systemd when install.sh set it up, so systemd keeps managing
  * it (restart after a crash, start at boot). false: no unit here, or systemd could not
  * start it (the caller then starts the service itself).
+ *
+ * A service that failed to start 5 times in a minute (the unit's start limit) is refused
+ * every start until its failed state is cleared, also once the cause is fixed: `asterism
+ * start` is how the user asks again, so it clears it first.
  */
-export function startWithSystemd(): boolean {
-  if (process.platform !== 'linux') return false;
-  if (!fs.existsSync(systemdUnitPath())) return false;
-  const r = spawnSync('systemctl', ['--user', 'start', SYSTEMD_UNIT], { stdio: 'ignore', env: userBusEnv(), timeout: 30_000 });
-  return r.status === 0;
+export function startWithSystemd(
+  platform: NodeJS.Platform = process.platform,
+  unitExists: () => boolean = () => fs.existsSync(systemdUnitPath()),
+  systemctl: (verb: string) => number | null = (verb) =>
+    spawnSync('systemctl', ['--user', verb, SYSTEMD_UNIT], { stdio: 'ignore', env: userBusEnv(), timeout: 30_000 }).status,
+): boolean {
+  if (platform !== 'linux' || !unitExists()) return false;
+  systemctl('reset-failed');
+  return systemctl('start') === 0;
 }
 
 /** The distribution's own name from os-release, e.g. "Ubuntu 24.04.1 LTS". */

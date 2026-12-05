@@ -11,7 +11,7 @@ import { builtinAgents } from '../../src/daemon/agents.ts';
 import { defaultDataDir } from '../../src/daemon/config.ts';
 import { composeEnv, fallbackUserPaths, linuxDefaultLang, parseShellEnvOutput, readShellEnv, shellProbePath } from '../../src/daemon/env.ts';
 import { windowsBuild } from '../../src/daemon/hostApi.ts';
-import { linuxOsName, parseOsRelease, systemdUnitPath, userBusEnv } from '../../src/daemon/linux.ts';
+import { linuxOsName, parseOsRelease, startWithSystemd, systemdUnitPath, userBusEnv } from '../../src/daemon/linux.ts';
 import { SleepGuard } from '../../src/daemon/macos.ts';
 import { Logger } from '../../src/daemon/logger.ts';
 import { ensurePtyHelperExecutable } from '../../src/daemon/session.ts';
@@ -186,6 +186,29 @@ describe('Linux service and system', () => {
     expect(userBusEnv({ PATH: '/usr/bin' }, 1000, bus)).toEqual({ PATH: '/usr/bin', XDG_RUNTIME_DIR: '/run/user/1000' });
     expect(userBusEnv({ PATH: '/usr/bin' }, 1001, bus)).toEqual({ PATH: '/usr/bin' });
     expect(userBusEnv({ XDG_RUNTIME_DIR: '/run/user/7' }, 1000, bus)).toEqual({ XDG_RUNTIME_DIR: '/run/user/7' });
+  });
+
+  test('asterism start goes through systemd also after failed starts tripped its start limit', () => {
+    // systemd refuses every start of a unit that hit its start limit until its failed state is cleared
+    const systemd = () => {
+      let limitHit = true;
+      const asked: string[] = [];
+      const systemctl = (verb: string) => {
+        asked.push(verb);
+        if (verb === 'reset-failed') limitHit = false;
+        return verb === 'start' && limitHit ? 1 : 0;
+      };
+      return { asked, systemctl };
+    };
+    const tripped = systemd();
+    expect(startWithSystemd('linux', () => true, tripped.systemctl)).toBe(true);
+    expect(tripped.asked).toEqual(['reset-failed', 'start']);
+    // No unit (installed with --no-autostart), or not Linux: systemd is not asked at all.
+    for (const [platform, unit] of [['linux', false], ['darwin', true]] as const) {
+      const untouched = systemd();
+      expect(startWithSystemd(platform, () => unit, untouched.systemctl)).toBe(false);
+      expect(untouched.asked).toEqual([]);
+    }
   });
 
   test("the distribution's name from os-release", () => {

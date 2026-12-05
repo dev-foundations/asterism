@@ -245,6 +245,10 @@ if [ "$AUTOSTART" -eq 1 ]; then
 [Unit]
 Description=Asterism: interactive Claude Code and Codex sessions, managed from your other machines
 Documentation=https://github.com/dev-foundations/asterism
+# A start that cannot succeed (config.json broken by a hand edit, another program on the
+# port) is tried 5 times in a minute, then left stopped until "asterism start".
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -254,6 +258,14 @@ Environment="ASTERISM_HOME=$(unit_value "$DATA_DIR")"
 # Restart after a crash; "asterism stop" ends it with success and it stays stopped.
 Restart=on-failure
 RestartSec=3
+# A program of one session killed for lack of memory (a build, a test run) ends alone;
+# systemd's default would stop the service, and every session with it. Older systemd
+# (before 243) does not know the setting and never stopped the service for it.
+OOMPolicy=continue
+# No task limit of its own, like a login session: systemd's default for a user service (15%
+# of the system's) would be shared by every agent session, as they all run inside this one.
+# The user's own limit, which their logins share too, still applies.
+TasksMax=infinity
 # Only the service gets the stop signal, so it ends its sessions in order and keeps what
 # Resume needs; anything still running afterwards is killed.
 KillMode=mixed
@@ -266,6 +278,8 @@ WantedBy=default.target
 EOF
   systemctl --user daemon-reload
   systemctl --user enable "$UNIT" >/dev/null 2>&1 || die "systemctl could not enable $UNIT_DIR/$UNIT"
+  # After 5 failed starts in a minute systemd refuses to start it at all until this.
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
   systemctl --user restart "$UNIT" || die "systemctl could not start $UNIT (see: journalctl --user -u $UNIT)"
 else
   step "Starting Asterism now (no service: --no-autostart)"

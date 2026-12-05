@@ -217,6 +217,14 @@ A server has no browser: use Asterism from the PC you work at.
 - `systemctl --user status asterism` and `journalctl --user -u asterism` show the service.
 - Sessions end when the service stops (`asterism stop`, an update, a reboot); **Resume**
   continues each Claude Code or Codex conversation.
+- When the server runs out of memory and the kernel kills a program of one session (a
+  build, a test run), that program ends alone: the service and the other sessions keep
+  running. This needs systemd 243 or later; older ones (RHEL 8 has 239) ignore the setting
+  and do not stop the service for it either.
+- Sessions have no limit on processes of their own, as with your SSH logins; your user's
+  limit, which those logins share, still applies.
+- If the service fails to start 5 times in a minute (a hand edit that broke `config.json`,
+  another program on its port), systemd stops trying: fix the cause, then `asterism start`.
 
 ### Tagged servers
 
@@ -394,6 +402,7 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 | On a Mac, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new Terminal window does (`~/.zprofile`, `~/.zshrc`). Check `command -v claude` in a *new* Terminal window. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, Homebrew, `/usr/local/bin`) |
 | On a Mac, every session fails with **posix_spawnp failed** | node-pty's helper lost its permissions. The service fixes them when it starts (`asterism stop`, then `asterism start`); reinstalling also does |
 | A Linux server shows **Offline** | Is the server up, with Tailscale connected (`tailscale status`)? On the server, as the user Asterism was installed for: `asterism status` and `systemctl --user status asterism`; `journalctl --user -u asterism` and `~/.local/share/asterism/logs/daemon.log` say why it stopped. If it stops when you log out, lingering is off: `loginctl enable-linger "$USER"` (if that is refused, as root: `loginctl enable-linger <user>`). With `ufw` on: `sudo ufw allow in on tailscale0 to any port 7420 proto tcp` |
+| On Linux, the service stays stopped and `journalctl --user -u asterism` ends with **Start request repeated too quickly** | It failed to start 5 times in a minute, so systemd stopped trying; the lines before, and `daemon.log`, say why (often a hand edit that broke `config.json`, or another program on the port). Fix that, then `asterism start`, which clears the failed state first. `systemctl --user start asterism` alone is refused for the rest of that minute: run `systemctl --user reset-failed asterism` before it |
 | On Linux, `systemctl --user` says **Failed to connect to bus** | The shell came from `su` or `sudo -u`, which start no user session. Log in over SSH as that user instead. The `asterism` command finds the service by itself while the service runs |
 | On Linux, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new SSH login does (`~/.profile`, `~/.bashrc`). Check `command -v claude` in a *new* SSH session. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, `/usr/local/bin`) |
 | Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`; on Linux, `~/.local/share/asterism/logs/daemon.log`, and crashes in `journalctl --user -u asterism`). Never contains terminal content or tokens |

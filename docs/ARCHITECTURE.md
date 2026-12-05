@@ -218,7 +218,13 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
 - **Start and stop**: a systemd user service, `~/.config/systemd/user/asterism.service`.
   `Restart=on-failure`, so `asterism stop`, which exits cleanly, is not undone.
   `KillMode=mixed`: only the service gets the stop signal, so it ends its sessions in order
-  and keeps what Resume needs; anything still running afterwards is killed. Lingering
+  and keeps what Resume needs; anything still running afterwards is killed.
+  `OOMPolicy=continue`: a session's program killed for lack of memory does not stop the
+  service (systemd's default since 243 would). `TasksMax=infinity`: every session runs in
+  this one unit, so systemd's default per service (15%) would be shared by all of them;
+  like a login session, the unit has no limit of its own, and the user's slice caps both. A
+  start limit (5 in 60 s) ends the retries of a start that cannot succeed; `asterism start`
+  and the installer run `reset-failed` before they start it. Lingering
   (`loginctl enable-linger`) starts the user's service manager at boot and keeps it after
   logout. `asterism start` goes through systemd when the unit exists. A shell opened with
   `su -` has no `XDG_RUNTIME_DIR`, so the CLI finds the user's bus in `/run/user/<uid>`

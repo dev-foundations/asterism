@@ -13,6 +13,10 @@
 - `asterism start` goes through systemd, also from a shell opened with `su -`, and
   `asterism stop` keeps the service stopped. On a server without a desktop, `asterism open`
   says where to use Asterism from.
+- A program of one session killed for lack of memory ends alone; the service and the other
+  sessions keep running (systemd 243 or later). Sessions have no limit on processes of
+  their own, as with SSH logins. A service that fails to start 5 times in a minute is left
+  stopped until `asterism start`, instead of being tried again every 3 seconds for ever.
 - The machine list shows the distribution's name (from `/etc/os-release`).
 - A server enrolled with a tagged Tailscale key is refused with a reason that says what to
   set (`tailscale.allowedLogins`), instead of a bare identity error.
