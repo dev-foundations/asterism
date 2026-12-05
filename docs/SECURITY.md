@@ -165,6 +165,7 @@ administrators). On Linux, what the service prints to stderr goes to your journa
 | `config.json` | Port, tokens, identity-check mode, custom agents |
 | `machines.json` | Machines this hub manages, with their host tokens |
 | `sessions.json` | Session names, agents, arguments, projects, folders, timestamps, the id of each agent session's conversation (no terminal content) |
+| `machines.json.bad-<time>`, `sessions.json.bad-<time>` | Only after that list could not be used when the service started: the file as it was, kept for you to recover (the machines one holds host tokens too). Delete it when you no longer need it |
 | `workspace.json` | Tabs and split layout |
 | `daemon.json` | How to restart the service (used by the desktop app) |
 | `preview.key` | Key that gives each previewed folder its own stable address |

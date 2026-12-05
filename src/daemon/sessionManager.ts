@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isWorking, type CreateSessionRequest, type ResumeMode, type SessionInfo, type UpdateSessionRequest } from '../shared/protocol.ts';
 import type { AgentProfile, AgentRegistry } from './agents.ts';
-import { readJson, writeJsonAtomic } from './config.ts';
+import { SavedList } from './savedList.ts';
 import {
   choosesConversation,
   claudeRecords,
@@ -25,6 +25,23 @@ import type { EnvProvider } from './env.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
 import { Session, clampSize, type ConversationState, type SessionMeta } from './session.ts';
+
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/** What every version since the first one writes for a session, and the restore needs. */
+function restorable(s: unknown): s is PersistedSession {
+  if (!isObject(s) || !isObject(s.meta)) return false;
+  const m = s.meta;
+  return (
+    typeof m.id === 'string' &&
+    m.id !== '' &&
+    typeof m.name === 'string' &&
+    typeof m.agentId === 'string' &&
+    typeof m.cwd === 'string' &&
+    Array.isArray(m.args) &&
+    m.args.every((a) => typeof a === 'string')
+  );
+}
 
 interface PersistedSession {
   meta: SessionMeta;
@@ -111,7 +128,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   private readonly sessions = new Map<string, Session>();
   private readonly runs = new Map<string, Run>();
   private readonly opts: SessionManagerOptions;
-  private readonly file: string;
+  private readonly store: SavedList;
   private readonly home: string;
   private persistTimer?: NodeJS.Timeout;
   /** What sessions.json holds, as last written by this run. */
@@ -121,7 +138,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   constructor(opts: SessionManagerOptions) {
     super();
     this.opts = opts;
-    this.file = path.join(opts.dir, 'sessions.json');
+    this.store = new SavedList(path.join(opts.dir, 'sessions.json'), opts.log);
     this.home = opts.agentHome ?? os.homedir();
     this.trackTimer = setInterval(() => this.trackAll(), TRACK_EVERY_MS);
     this.trackTimer.unref();
@@ -129,24 +146,39 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
 
   /** Reload metadata from the previous daemon run; those programs are gone, so they show as exited. */
   load(): void {
-    const saved = readJson<PersistedSession[]>(this.file) ?? [];
+    const saved = this.store.read();
     const loaded: Session[] = [];
+    // A record that cannot be restored is dropped, never the whole list: the file is kept as it was.
+    let unusable = 0;
     for (const s of saved) {
-      if (!s?.meta?.id || this.sessions.has(s.meta.id)) continue;
-      const reason = s.wasRunning ? 'Ended because the Asterism service stopped' : (s.exitReason ?? 'Exited');
-      const session = new Session(s.meta, { cols: s.cols, rows: s.rows }, this.sessionOptions(), {
-        exitReason: reason,
-        exitCode: s.wasRunning ? undefined : s.exitCode,
-        exitedAt: s.exitedAt ?? Date.now(),
-        startedAt: s.startedAt,
-        next: this.nextStep(s.meta),
-      });
-      this.track(session);
-      loaded.push(session);
+      if (!restorable(s)) {
+        unusable++;
+        continue;
+      }
+      if (this.sessions.has(s.meta.id)) continue;
+      try {
+        const reason = s.wasRunning ? 'Ended because the Asterism service stopped' : (s.exitReason ?? 'Exited');
+        const session = new Session(s.meta, { cols: s.cols, rows: s.rows }, this.sessionOptions(), {
+          exitReason: reason,
+          exitCode: s.wasRunning ? undefined : s.exitCode,
+          exitedAt: s.exitedAt ?? Date.now(),
+          startedAt: s.startedAt,
+          next: this.nextStep(s.meta),
+        });
+        this.track(session);
+        loaded.push(session);
+      } catch (err) {
+        unusable++;
+        this.opts.log.warn('a saved session could not be restored', { id: s.meta.id, error: String(err) });
+      }
+    }
+    if (unusable) {
+      this.store.dropped(unusable, saved.length);
+      this.schedulePersist(); // once, so that the next start finds only what it can use
     }
     // Once all are known, so that two Codex sessions in one folder are never mistaken for each other.
     for (const session of loaded) this.findCodexConversation(session);
-    if (saved.length) this.opts.log.info('restored session records', { count: saved.length });
+    if (loaded.length) this.opts.log.info('restored session records', { count: loaded.length });
   }
 
   list(): SessionInfo[] {
@@ -571,8 +603,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     const text = JSON.stringify(data);
     if (text === this.persisted && !shuttingDown) return;
     try {
-      writeJsonAtomic(this.file, data);
-      this.persisted = text;
+      if (this.store.write(data)) this.persisted = text;
     } catch (err) {
       this.opts.log.warn('could not persist sessions', { error: String(err) });
     }

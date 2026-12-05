@@ -93,7 +93,10 @@ conversations* below.
   PC or a Mac, a reboot), the programs end with it: Windows closes their consoles, and on
   macOS and Linux their pseudoterminals close. The session records stay (`sessions.json`)
   and reappear as stopped, with Resume for agents (their conversations are remembered) and
-  Restart for shells. Scrollback is kept in memory only.
+  Restart for shells. Scrollback is kept in memory only. A `sessions.json` or
+  `machines.json` the service cannot use when it starts is never written over: it is kept as
+  `<name>.bad-<time>` and the service starts without it; an entry it cannot use is dropped
+  alone, after the same copy.
 
 ## Protocol
 

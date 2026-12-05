@@ -1,8 +1,10 @@
 // Session persistence: programs keep running with no viewer attached, and a viewer that
 // comes back (directly or through the hub) finds the same process and the same screen.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import type { HubState } from '../../src/shared/protocol.ts';
 import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
@@ -180,6 +182,143 @@ describe('daemon restart', () => {
       c.close();
     } finally {
       await own.cleanup();
+    }
+  });
+});
+
+describe('a saved list that cannot be used', () => {
+  /** A data folder that holds these files before the service starts. */
+  function homeWith(files: Record<string, string>): string {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(home, name), text);
+    return home;
+  }
+
+  async function startIn(home: string): Promise<TestDaemon> {
+    try {
+      return await startTestDaemon({ home });
+    } catch (err) {
+      fs.rmSync(home, { recursive: true, force: true });
+      throw err;
+    }
+  }
+
+  const read = (file: string) => fs.readFileSync(file, 'utf8');
+  /** The copies of `name` kept as `<name>.bad-<time>`, read. */
+  const keptAside = (home: string, name: string) =>
+    fs
+      .readdirSync(home)
+      .filter((f) => f.startsWith(`${name}.bad-`))
+      .map((f) => read(path.join(home, f)));
+
+  /** A session record as the service writes it. */
+  const record = (id: string, name: string) => ({
+    meta: { id, name, agentId: 'fixture', agentName: 'Fixture TUI', agentKind: 'agent', cwd: os.tmpdir(), args: [], group: '', persistent: true, createdAt: 1 },
+    cols: 80,
+    rows: 24,
+    exitCode: 0,
+    exitReason: 'Exited',
+    exitedAt: 2,
+    wasRunning: false,
+  });
+
+  test('a sessions.json cut short is kept aside, never written over', async () => {
+    const text = JSON.stringify([record('cut-short', 'half a file')]).slice(0, 60); // as a power failure can leave it
+    const own = await startIn(homeWith({ 'sessions.json': text }));
+    try {
+      const file = path.join(own.home, 'sessions.json');
+      const s = await createSession(own.daemon, { agentId: 'fixture', cwd: own.workDir, name: 'new' });
+      await eventually(() => fs.existsSync(file) && read(file).includes(s.id), 5_000, 'the first save');
+      expect(keptAside(own.home, 'sessions.json')).toEqual([text]);
+      expect(read(path.join(own.home, 'logs', 'daemon.log'))).toMatch(/sessions\.json could not be used as it was: kept as sessions\.json\.bad-.*not valid JSON/);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
+  test('lists of the wrong shape no longer stop the service from starting', async () => {
+    const machine = { id: 'kept-machine', name: 'kept', host: '127.0.0.1', port: 9, token: 'kept-token', addedAt: 1 };
+    const machines = JSON.stringify([null, machine, { id: 'no-token', name: 'half', host: '127.0.0.1', port: 9, addedAt: 1 }]);
+    const own = await startIn(homeWith({ 'sessions.json': '{}', 'machines.json': machines }));
+    try {
+      const state = await http<HubState>(own.daemon, 'GET', '/api/state');
+      expect(state.body.machines.filter((m) => !m.isLocal).map((m) => m.id)).toEqual(['kept-machine']);
+      // Not a list at all: moved aside; the next save starts the file again.
+      expect(fs.existsSync(path.join(own.home, 'sessions.json'))).toBe(false);
+      expect(keptAside(own.home, 'sessions.json')).toEqual(['{}']);
+      // Two entries it cannot use: the file is kept as it was, then saved once without them.
+      expect(keptAside(own.home, 'machines.json')).toEqual([machines]);
+      const now = JSON.parse(read(path.join(own.home, 'machines.json'))) as { id: string; isLocal?: boolean }[];
+      expect(now.filter((m) => !m.isLocal).map((m) => m.id)).toEqual(['kept-machine']);
+      expect(now).toHaveLength(2);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
+  test('sessions are restored one by one: one that cannot be is dropped, the file kept as it was', async () => {
+    const broken = record('bad-args', 'broken');
+    const text = JSON.stringify([record('kept-session', 'kept'), null, { ...broken, meta: { ...broken.meta, args: 'not a list' } }]);
+    const own = await startIn(homeWith({ 'sessions.json': text }));
+    try {
+      expect((await getSession(own.daemon, 'kept-session')).name).toBe('kept');
+      expect((await http(own.daemon, 'GET', '/host/v1/sessions/bad-args')).status).toBe(404);
+      expect(keptAside(own.home, 'sessions.json')).toEqual([text]);
+      // Saved once without them, so the next start finds only what it can use.
+      const file = path.join(own.home, 'sessions.json');
+      await eventually(() => read(file) !== text, 5_000, 'the list saved without them');
+      expect((JSON.parse(read(file)) as { meta: { id: string } }[]).map((s) => s.meta.id)).toEqual(['kept-session']);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
+  test.runIf(process.platform === 'win32')('a machines.json it cannot write over does not stop the start either', async () => {
+    const machines = JSON.stringify([null, { id: 'kept-machine', name: 'kept', host: '127.0.0.1', port: 9, token: 'kept-token', addedAt: 1 }]);
+    const home = homeWith({ 'machines.json': machines });
+    // Read-only: Windows lets it be read and copied, and refuses to replace it.
+    fs.chmodSync(path.join(home, 'machines.json'), 0o444);
+    const own = await startIn(home);
+    try {
+      const state = await http<HubState>(own.daemon, 'GET', '/api/state');
+      expect(state.body.machines.filter((m) => !m.isLocal).map((m) => m.id)).toEqual(['kept-machine']);
+      expect(read(path.join(home, 'machines.json'))).toBe(machines);
+      expect(keptAside(home, 'machines.json')).toEqual([machines]);
+      expect(read(path.join(home, 'logs', 'daemon.log'))).toMatch(/could not save the machine list/);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
+  // libuv opens a file with no sharing when given this flag (Windows only): reading, moving and
+  // copying it then fail with EBUSY, as with a file an antivirus or a backup program holds.
+  const UV_FS_O_EXLOCK = 0x10000000;
+
+  test.runIf(process.platform === 'win32')('a sessions.json another program holds at the start is kept aside before it is written over', async () => {
+    const text = JSON.stringify([record('held', 'held at the start')]);
+    const home = homeWith({ 'sessions.json': text });
+    const file = path.join(home, 'sessions.json');
+    let held: number | undefined = fs.openSync(file, fs.constants.O_RDONLY | UV_FS_O_EXLOCK);
+    let own: TestDaemon | undefined;
+    try {
+      own = await startTestDaemon({ home });
+      expect((await http(own.daemon, 'GET', '/host/v1/sessions/held')).status).toBe(404);
+      // A save while it is held writes nothing.
+      const first = await createSession(own.daemon, { agentId: 'fixture', cwd: own.workDir, name: 'while held' });
+      await sleep(1_200);
+      fs.closeSync(held);
+      held = undefined;
+      expect(read(file)).toBe(text);
+      // The first save after it is let go keeps it aside, then writes.
+      await http(own.daemon, 'PATCH', `/host/v1/sessions/${first.id}`, { body: { name: 'after' } });
+      await eventually(() => read(file).includes(first.id), 5_000, 'the first save after');
+      expect(keptAside(home, 'sessions.json')).toEqual([text]);
+      const log = read(path.join(home, 'logs', 'daemon.log'));
+      expect(log.match(/could not be used, nor kept aside/g)).toHaveLength(1);
+    } finally {
+      if (held !== undefined) fs.closeSync(held);
+      if (own) await own.cleanup();
+      else fs.rmSync(home, { recursive: true, force: true });
     }
   });
 });

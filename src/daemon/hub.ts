@@ -16,7 +16,7 @@ import {
   type SessionInfo,
   type UpdateMachineRequest,
 } from '../shared/protocol.ts';
-import { readJson, writeJsonAtomic } from './config.ts';
+import { SavedList } from './savedList.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
 
@@ -395,6 +395,23 @@ interface PersistedMachine {
   isLocal?: boolean;
 }
 
+/** This computer's own entry (its chosen name), or another machine's with where and how to reach it. */
+function usableMachine(m: unknown): m is PersistedMachine {
+  if (typeof m !== 'object' || m === null || Array.isArray(m)) return false;
+  const r = m as Record<string, unknown>;
+  if (r.name !== undefined && typeof r.name !== 'string') return false;
+  if (r.isLocal === true) return true;
+  return (
+    typeof r.id === 'string' &&
+    r.id !== '' &&
+    typeof r.host === 'string' &&
+    r.host !== '' &&
+    Number.isInteger(r.port) &&
+    typeof r.token === 'string' &&
+    r.token !== ''
+  );
+}
+
 export interface HubOptions {
   dir: string;
   log: Logger;
@@ -407,14 +424,16 @@ export interface HubOptions {
  */
 export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string] }> {
   private readonly links = new Map<string, MachineLink>();
-  private readonly file: string;
+  private readonly store: SavedList;
   private readonly opts: HubOptions;
   private localName?: string;
+  /** The list changed but could not be saved (see SavedList): tried again at every change and at the end. */
+  private unsaved = false;
 
   constructor(opts: HubOptions) {
     super();
     this.opts = opts;
-    this.file = path.join(opts.dir, 'machines.json');
+    this.store = new SavedList(path.join(opts.dir, 'machines.json'), opts.log);
   }
 
   get localId(): string {
@@ -422,18 +441,35 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
   }
 
   start(): void {
-    const saved = readJson<PersistedMachine[]>(this.file) ?? [];
+    // An entry that cannot be used is dropped, never the whole list: the file is kept as it was.
+    const raw = this.store.read();
+    const saved = raw.filter(usableMachine);
     const local = this.opts.local();
     this.localName = saved.find((m) => m.isLocal)?.name;
     this.addLink({ id: local.id, name: this.localName ?? local.name, host: '127.0.0.1', port: local.port, token: local.token, addedAt: 0, isLocal: true });
     for (const m of saved) {
-      if (m.isLocal || m.id === local.id || !m.host || !m.token) continue;
+      if (m.isLocal || m.id === local.id) continue;
       this.addLink({ ...m, isLocal: false });
+    }
+    if (saved.length < raw.length) {
+      this.store.dropped(raw.length - saved.length, raw.length);
+      this.persistQuietly(); // once, so that the next start finds only what it can use
     }
   }
 
   stop(): void {
+    if (this.unsaved) this.persistQuietly();
     for (const link of this.links.values()) link.stop();
+  }
+
+  /** Saves where a failure must not stop what called it (the start, the end): it is tried again later. */
+  private persistQuietly(): void {
+    try {
+      this.persist();
+    } catch (err) {
+      this.unsaved = true;
+      this.opts.log.warn('could not save the machine list', { error: String(err) });
+    }
   }
 
   state(): HubState {
@@ -604,6 +640,6 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
         ? { id: l.record.id, name: this.localName ?? l.record.name, host: '', port: 0, token: '', addedAt: 0, isLocal: true }
         : { id: l.record.id, name: l.record.name, host: l.record.host, port: l.record.port, token: l.record.token, addedAt: l.record.addedAt },
     );
-    writeJsonAtomic(this.file, data);
+    this.unsaved = !this.store.write(data);
   }
 }

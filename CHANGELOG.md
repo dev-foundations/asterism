@@ -19,6 +19,13 @@
 - Releases: `npm run package:linux` builds both Linux packages. It compiles the terminal
   library in Docker against the oldest supported glibc and checks what it needs.
 - Fixes, on every system:
+  - A `sessions.json` or `machines.json` that could not be read when the service started
+    (cut short by a power failure, held by another program, a hand edit) was taken for an
+    empty list, and the next save wrote over it: every session, or every machine with its
+    token, was gone. It is now kept beside it as it was (`sessions.json.bad-<time>`),
+    `daemon.log` says why, and INSTALL.md says how to bring it back. A list of the wrong
+    shape no longer stops the service from starting, and an entry it cannot use is dropped
+    alone.
   - Tailscale installed after the service started is found without restarting the
     service. Until now, adding that machine failed with *whois failed*.
   - A Restart or Resume that overlapped a Delete of the same session could start the
