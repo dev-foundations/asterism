@@ -333,20 +333,12 @@ export class TerminalController {
       .catch(() => this.hooks.onClipboardError());
   }
 
-  focusTerminal(): void {
-    this.term.focus();
-  }
-
   /** Text of the active buffer (scrollback + screen); used by the UI tests. */
   bufferText(): string {
     const buf = this.term.buffer.active;
     const lines: string[] = [];
     for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
     return lines.join('\n').replace(/\n+$/, '');
-  }
-
-  hasSelection(): boolean {
-    return this.term.hasSelection();
   }
 
   dispose(): void {

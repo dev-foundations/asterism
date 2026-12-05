@@ -1,7 +1,9 @@
 // The remote path: a hub (the computer you sit at) managing a second daemon (a remote
 // machine) with token authentication, plus the listener and UI security checks.
+import fs from 'node:fs';
 import { request } from 'node:http';
 import { connect } from 'node:net';
+import path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodePairingCode, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
@@ -57,12 +59,15 @@ describe('remote machines', () => {
 
     const dup = await http<{ code: string }>(hub.daemon, 'POST', '/api/machines', { body: { pairingCode: pairingCode() } });
     expect(dup.status).toBe(409);
+    expect(dup.body.code).toBe('duplicate');
   });
 
   test('sessions on the remote machine are created, driven and listed through the hub', async () => {
     const mid = remote.daemon.config.machineId;
     const created = await http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${mid}/sessions`, {
-      body: { agentId: 'fixture', cwd: remote.workDir, name: 'remote-session' },
+      // Created at the viewer's size: the program prints its size once, when it starts, and
+      // the viewer's resize would otherwise have to arrive before that.
+      body: { agentId: 'fixture', cwd: remote.workDir, name: 'remote-session', cols: 110, rows: 30 },
     });
     expect(created.status).toBe(200);
     expect(remote.daemon.sessions.find(created.body.id)).toBeDefined();
@@ -98,11 +103,14 @@ describe('remote machines', () => {
     // Simulate the network dropping between the two machines.
     c.kill();
     hub.daemon.hub.link(mid).reconnectNow();
-    await sleep(1_000);
+    // The hub hears of a change made on the machine after that, so its new link works
+    // ("online" alone proves nothing: the status never leaves it during a reconnect).
+    const direct = await http<SessionInfo>(remote.daemon, 'PATCH', `/host/v1/sessions/${created.body.id}`, { body: { name: 'after-reconnect' } });
+    expect(direct.status).toBe(200);
+    await eventually(async () => (await machine(mid))?.sessions.some((s) => s.name === 'after-reconnect'), 15_000, 'the hub hears from the machine again');
     expect(remote.daemon.sessions.find(created.body.id)?.status).toBe('running');
     expect(isAlive(created.body.pid!)).toBe(true);
-
-    await eventually(async () => (await machine(mid))?.status === 'online', 15_000, 'hub back online');
+    expect((await machine(mid))?.status).toBe('online');
     const again = await TermClient.viaHub(hub.daemon, mid, created.body.id);
     await again.waitFor(/TICK (1\d|[2-9]\d)/);
     again.close();
@@ -126,7 +134,7 @@ describe('remote machines', () => {
     const find = async () => (await http<HubState>(hub.daemon, 'GET', '/api/state')).body.machines.find((m) => m.id === mid)!;
     const before = await find();
     // A zero-width space pasted along with the token cannot travel in an HTTP header.
-    const token = await http(hub.daemon, 'PATCH', `/api/machines/${mid}`, { body: { name: 'renamed', token: `${remote.daemon.config.hostToken}​` } });
+    const token = await http(hub.daemon, 'PATCH', `/api/machines/${mid}`, { body: { name: 'renamed', token: `${remote.daemon.config.hostToken}\u200B` } });
     expect(token.status).toBe(400);
     const host = await http(hub.daemon, 'PATCH', `/api/machines/${mid}`, { body: { host: '1.2.3.4.5' } });
     expect(host.status).toBe(400);
@@ -142,6 +150,8 @@ describe('remote machines', () => {
     // The UI is never served on that listener.
     const ui = await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { authorization: `Bearer ${remote.daemon.config.uiToken}` } });
     expect(ui.status).toBe(403);
+    // Refused before the request is looked at: a target that cannot be parsed is no exception.
+    expect(await rawStatus(port, '//')).toBe(403);
   });
 
   test('a removed machine disappears from the hub', async () => {
@@ -179,7 +189,44 @@ describe('token rotation', () => {
       await own.cleanup();
     }
   });
+
+  test('a rotation that cannot be saved changes nothing: the token in use stays the one on disk', async () => {
+    const own = await startTestDaemon();
+    const file = path.join(own.home, 'config.json');
+    const saved = fs.readFileSync(file);
+    try {
+      const old = own.daemon.config.hostToken;
+      // A folder where the file was: the new configuration cannot be put in its place.
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+      const rotated = await http(own.daemon, 'POST', '/api/local/rotate-token');
+      expect(rotated.status).toBe(500);
+      expect(own.daemon.config.hostToken).toBe(old);
+      expect((await http(own.daemon, 'GET', '/host/v1/info', { token: old })).status).toBe(200);
+      // This computer still answers its own hub, whose link holds the token that was in use.
+      const made = await http<SessionInfo>(own.daemon, 'POST', `/api/machines/${own.daemon.config.machineId}/sessions`, { body: { agentId: 'fixture', cwd: own.workDir } });
+      expect(made.status).toBe(200);
+      // And the save that failed left no temporary file behind.
+      expect(fs.readdirSync(own.home).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      fs.rmSync(file, { recursive: true, force: true });
+      fs.writeFileSync(file, saved);
+      await own.cleanup();
+    }
+  });
 });
+
+/** Sends a request whose target goes out as written (fetch would rewrite "//") and returns the status. */
+function rawStatus(port: number, target: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path: target }, (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 /** A request with the headers as given (fetch would not send a Host or an Origin of the caller's choosing). */
 function rawRequest(port: number, method: string, target: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; body: string }> {
@@ -270,6 +317,9 @@ describe('local UI security', () => {
     });
     expect(nullBody.status).toBe(400);
     expect((await fetch(`http://127.0.0.1:${port}/%00`)).status).toBe(400);
+    // A target the URL parser rejects outright.
+    expect(await rawStatus(port, '//')).toBe(400);
+    expect((await http(hub.daemon, 'GET', '/api/state')).status).toBe(200);
   });
 
   test('cross-site pages and DNS-rebinding hosts are refused', async () => {
@@ -291,13 +341,14 @@ describe('local UI security', () => {
       body: '{}',
     });
     expect(csrf.status).toBe(403);
-    const status = await new Promise<number>((resolve) => {
+    const status = await new Promise<number>((resolve, reject) => {
       const ws = new WebSocket(`ws://127.0.0.1:${hub.daemon.port}/api/events`, { headers: { ...auth, origin: 'https://evil.example' } });
       ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
       ws.on('open', () => {
         ws.close();
         resolve(101);
       });
+      ws.on('error', reject);
     });
     expect(status).toBe(403);
   });
@@ -314,6 +365,19 @@ describe('joining a hub (asterism join)', () => {
       const joined = await requestJoin(target, { port: machine.daemon.port, token: machine.daemon.config.hostToken });
       expect(joined.id).toBe(machine.daemon.config.machineId);
       await eventually(async () => (await machineIn(hubD, joined.id))[0]?.status === 'online', 10_000, 'joined machine online');
+      // The same listener, for a caller it accepts: a target that cannot be parsed is its mistake (400).
+      const listener = hubD.daemon.remoteListenerPort!;
+      expect(await rawStatus(listener, '//')).toBe(400);
+      // Also for such a caller it serves neither the UI nor the hub API, and its host API
+      // still wants the host token.
+      const get = (pathname: string, token?: string) => fetch(`http://127.0.0.1:${listener}${pathname}`, { headers: token ? { authorization: `Bearer ${token}` } : {} });
+      expect((await get('/')).status).toBe(404);
+      expect((await get('/api/state', hubD.daemon.config.uiToken)).status).toBe(404);
+      expect((await get('/host/v1/info')).status).toBe(401);
+      expect((await get('/host/v1/info', hubD.daemon.config.uiToken)).status).toBe(401);
+      expect((await get('/host/v1/info', hubD.daemon.config.hostToken)).status).toBe(200);
+      expect(await rawUpgrade(listener, '/host/v1/events')).toBe('401');
+      expect(await rawUpgrade(listener, '/api/events', hubD.daemon.config.uiToken)).toBe('404');
 
       // Reinstalled or rotated: joining again updates the same entry instead of adding a second one.
       await http(machine.daemon, 'POST', '/api/local/rotate-token');

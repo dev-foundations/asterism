@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, test } from 'vitest';
-import { AgentRegistry } from '../../src/daemon/agents.ts';
+import { AgentRegistry, builtinAgents } from '../../src/daemon/agents.ts';
 import {
   CLAUDE_RECIPE,
   CODEX_RECIPE,
@@ -56,7 +56,15 @@ describe('recipes', () => {
     expect(reg.get('codex')!.resume).toBeUndefined();
     expect(reg.get('claude-work')!.resume).toBe(CLAUDE_RECIPE);
     expect(reg.get('zsh-claude')!.resume).toBeUndefined();
-    expect(reg.get('cmd')?.resume ?? reg.get('shell')?.resume).toBeUndefined();
+    // Every built-in shell of every system (the registry above only has this machine's).
+    for (const platform of ['win32', 'darwin', 'linux'] as const) {
+      const builtins = builtinAgents(platform, '/bin/zsh');
+      const all = new AgentRegistry([], log, builtins);
+      const shells = builtins.filter((a) => a.kind === 'shell');
+      expect(shells.map((a) => a.id), platform).toEqual(platform === 'win32' ? ['pwsh', 'cmd'] : ['shell']);
+      for (const shell of shells) expect(all.get(shell.id)?.resume, `${platform}: ${shell.id}`).toBeUndefined();
+      for (const agent of ['claude', 'codex']) expect(all.get(agent)?.resume, `${platform}: ${agent}`).toBeDefined();
+    }
   });
 });
 

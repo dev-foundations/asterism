@@ -145,6 +145,8 @@ test('kinds of file', () => {
   expect(previewKind('doc.pdf')).toBe('pdf');
   expect(previewKind('archive.zip')).toBe('other');
   expect(previewKind('Makefile')).toBe('other');
+  // An extension that is also the name of something every object has.
+  for (const name of ['notes.constructor', 'a.toString', 'b.valueOf', 'c.hasOwnProperty']) expect(previewKind(name), name).toBe('other');
 });
 
 test('preview labels: stable per machine and folder, kept across restarts, active only when opened', () => {

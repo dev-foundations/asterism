@@ -47,13 +47,15 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --force) FORCE=1 ;;
     --port)
-      PORT="${2:-}"
+      [ $# -ge 2 ] || die "--port needs a number"
+      PORT="$2"
       shift
       ;;
     --local-only) LOCAL_ONLY=1 ;;
     --no-autostart) AUTOSTART=0 ;;
     --hub)
-      HUB="${2:-}"
+      [ $# -ge 2 ] || die "--hub needs the name of the PC that should manage this machine"
+      HUB="$2"
       shift
       ;;
     -h | --help)

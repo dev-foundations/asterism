@@ -214,8 +214,9 @@ const PREVIEW_KINDS: Record<string, PreviewKind> = {
 };
 
 export function previewKind(name: string): PreviewKind {
-  const m = /\.([A-Za-z0-9]+)$/.exec(name);
-  return (m && PREVIEW_KINDS[m[1]!.toLowerCase()]) || 'other';
+  const ext = /\.([A-Za-z0-9]+)$/.exec(name)?.[1]?.toLowerCase();
+  // Its own entries only: "notes.constructor" would otherwise find Object.prototype's.
+  return ext !== undefined && Object.hasOwn(PREVIEW_KINDS, ext) ? PREVIEW_KINDS[ext]! : 'other';
 }
 
 export interface FsListResponse {

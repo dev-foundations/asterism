@@ -4,6 +4,7 @@
 //   color    -> truecolor + background   alt / noalt  -> enter / leave the alternate screen
 //   bell     -> BEL                       notify X     -> OSC 9 desktop notification
 //   title X  -> sets the window title     exit N       -> exits with code N
+//   flood N  -> N MiB of lines, as fast as the terminal takes them, then "FLOOD DONE"
 const out = (s) => process.stdout.write(s);
 
 process.stdin.setRawMode(true);
@@ -65,6 +66,19 @@ function run(cmd) {
     case 'title':
       out(`\x1b]0;${arg}\x07`);
       break;
+    case 'flood': {
+      const row = 'x'.repeat(98) + '\r\n';
+      let left = (Number(arg) || 1) * 1024 * 1024;
+      const step = () => {
+        let chunk = '';
+        for (let i = 0; i < 512 && left > 0; i++, left -= row.length) chunk += row;
+        out(chunk);
+        if (left > 0) setImmediate(step);
+        else out('FLOOD DONE\r\n');
+      };
+      step();
+      break;
+    }
     case 'exit':
       process.exit(Number(arg || 0));
       break;

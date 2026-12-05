@@ -140,7 +140,10 @@ export async function createSession(d: Daemon, req: CreateSessionRequest): Promi
 }
 
 export async function getSession(d: Daemon, id: string): Promise<SessionInfo> {
-  return (await http<SessionInfo>(d, 'GET', `/host/v1/sessions/${id}`)).body;
+  const res = await http<SessionInfo>(d, 'GET', `/host/v1/sessions/${id}`);
+  // An error answer is not a session: its missing fields would satisfy "is not archived".
+  if (res.status !== 200) throw new Error(`session ${id}: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body;
 }
 
 type Falsy = undefined | null | false | 0 | '';

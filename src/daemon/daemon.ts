@@ -24,7 +24,7 @@ const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 export const APP_VERSION: string = (() => {
   try {
     // Strip a BOM: Windows PowerShell 5.1 adds one when a script rewrites package.json.
-    return (JSON.parse(fs.readFileSync(path.resolve(moduleDir, '../../package.json'), 'utf8').replace(/^﻿/, '')) as { version: string }).version;
+    return (JSON.parse(fs.readFileSync(path.resolve(moduleDir, '../../package.json'), 'utf8').replace(/^\uFEFF/, '')) as { version: string }).version;
   } catch {
     return '0.0.0';
   }
@@ -204,8 +204,11 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     port: () => port,
     tailscaleListening: () => !!tsServer,
     rotateHostToken: () => {
-      config.hostToken = newToken();
-      saveConfig(dir, config);
+      // Saved before it is used: a token that could not be written must not replace the one
+      // in use (this hub's own link would keep the old one, and so would the next start).
+      const hostToken = newToken();
+      saveConfig(dir, { ...config, hostToken });
+      config.hostToken = hostToken;
       // Sockets opened with the old token (other hubs, and this hub's own link) are closed;
       // 4401 is not terminal for the UI, so local viewers reattach with the new token.
       hostApi.disconnectAll(4401, 'Host token rotated');
@@ -302,9 +305,19 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     pipeline(fs.createReadStream(file), res, () => undefined);
   }
 
+  /** undefined for a request target new URL() rejects ("//"): answered 400, as an upgrade is. */
+  function targetOf(req: IncomingMessage, base: string): URL | undefined {
+    try {
+      return new URL(req.url ?? '/', base);
+    } catch {
+      return undefined;
+    }
+  }
+
   async function loopbackRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!hostHeaderOk(req)) return sendError(res, new HttpError(421, 'Unexpected Host header'));
-    const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+    const url = targetOf(req, `http://127.0.0.1:${port}`);
+    if (!url) return sendError(res, new HttpError(400, 'Bad request'));
     const p = url.pathname;
     if (p === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION, pid: process.pid });
     if (p === '/auth/login') {
@@ -387,7 +400,6 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
 
   /** The listener other machines reach over Tailscale: host API only, never the UI. */
   async function remoteRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const url = new URL(req.url ?? '/', 'http://remote');
     const identity = await remoteIdentityOk(req.socket.remoteAddress);
     if (!identity.ok) {
       log.warn('remote request refused', { from: req.socket.remoteAddress, reason: identity.reason });
@@ -397,6 +409,8 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       log.warn('remote request from a web page refused', { from: req.socket.remoteAddress });
       return sendError(res, new HttpError(403, WEB_PAGE_REFUSED));
     }
+    const url = targetOf(req, 'http://remote');
+    if (!url) return sendError(res, new HttpError(400, 'Bad request'));
     if (url.pathname === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION });
     if (url.pathname === '/access/v1') {
       // A hub on one of your own devices wants to manage this machine. Its Tailscale identity

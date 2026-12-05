@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { decodePairingCode, encodePairingCode } from '../../src/shared/protocol.ts';
 import { buildLaunch, quoteWindowsArg, resolveExecutable } from '../../src/daemon/agents.ts';
 import { loadConfig } from '../../src/daemon/config.ts';
@@ -100,15 +100,22 @@ describe('session environment', () => {
 });
 
 describe('command resolution', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-resolve-'));
-  const first = path.join(dir, 'first');
-  const second = path.join(dir, 'second');
-  fs.mkdirSync(first);
-  fs.mkdirSync(second);
-  fs.writeFileSync(path.join(first, 'tool.cmd'), '@echo off');
-  fs.writeFileSync(path.join(second, 'tool.exe'), '');
-  fs.writeFileSync(path.join(second, 'other.exe'), '');
-  const env = { PATH: `${first};"${second}"`, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  let dir: string;
+  let first: string;
+  let second: string;
+  let env: { PATH: string; PATHEXT: string };
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-resolve-'));
+    first = path.join(dir, 'first');
+    second = path.join(dir, 'second');
+    fs.mkdirSync(first);
+    fs.mkdirSync(second);
+    fs.writeFileSync(path.join(first, 'tool.cmd'), '@echo off');
+    fs.writeFileSync(path.join(second, 'tool.exe'), '');
+    fs.writeFileSync(path.join(second, 'other.exe'), '');
+    env = { PATH: `${first};"${second}"`, PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   test('PATH order wins over PATHEXT order, like cmd.exe', () => {
     expect(resolveExecutable('tool', env, 'win32')).toBe(path.join(first, 'tool.cmd'));
@@ -177,6 +184,16 @@ describe('configuration file', () => {
       fs.writeFileSync(file, broken);
       expect(() => loadConfig(dir)).toThrow(/config\.json/);
       expect(fs.readFileSync(file, 'utf8')).toBe(broken);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a config.json saved with a byte order mark (Windows PowerShell 5.1, Notepad) is read', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-config-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'config.json'), '\uFEFF{ "port": 7431, "bindTailscale": false }');
+      expect(loadConfig(dir)).toMatchObject({ port: 7431, bindTailscale: false });
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

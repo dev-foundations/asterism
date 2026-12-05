@@ -114,6 +114,8 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   private readonly file: string;
   private readonly home: string;
   private persistTimer?: NodeJS.Timeout;
+  /** What sessions.json holds, as last written by this run. */
+  private persisted?: string;
   private readonly trackTimer: NodeJS.Timeout;
 
   constructor(opts: SessionManagerOptions) {
@@ -228,6 +230,10 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     if (!profile) throw new HttpError(422, `Agent "${s.meta.agentId}" is no longer configured`, 'unknown-agent');
     if (!fs.existsSync(s.meta.cwd)) throw new HttpError(422, `Working directory no longer exists: ${s.meta.cwd}`, 'bad-cwd');
     const env = { ...(await this.opts.env.get()), ...(profile.env ?? {}) };
+    // Reading the environment can take a moment (a PowerShell or login shell run): meanwhile
+    // the session may have been deleted, or launched by another request.
+    if (this.sessions.get(id) !== s) throw new HttpError(404, 'Session not found', 'session-not-found');
+    if (s.running) throw new HttpError(409, 'Session is still running', 'session-running');
     if (mode === 'resume') this.findCodexConversation(s);
     const plan = this.plan(profile, s.meta.args, mode, s.meta.conversation);
     const launch = this.opts.agents.launchFor(profile, plan.args, env, plan.conversation);
@@ -561,8 +567,12 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
         startedAt: s.startedAt,
         wasRunning: s.running || (shuttingDown && s.status !== 'exited'),
       }));
+    // Most changes save nothing new (activity, title, viewers): the file is left alone then.
+    const text = JSON.stringify(data);
+    if (text === this.persisted && !shuttingDown) return;
     try {
       writeJsonAtomic(this.file, data);
+      this.persisted = text;
     } catch (err) {
       this.opts.log.warn('could not persist sessions', { error: String(err) });
     }

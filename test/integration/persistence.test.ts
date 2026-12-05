@@ -1,5 +1,7 @@
 // Session persistence: programs keep running with no viewer attached, and a viewer that
 // comes back (directly or through the hub) finds the same process and the same screen.
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
@@ -147,6 +149,37 @@ describe('daemon restart', () => {
       c.close();
     } finally {
       await again.cleanup();
+    }
+  });
+
+  test('sessions.json is written when something saved changes, not at every change of status', async () => {
+    const own = await startTestDaemon();
+    try {
+      const file = path.join(own.home, 'sessions.json');
+      const stamp = () => {
+        const st = fs.statSync(file, { bigint: true });
+        return `${st.ino}:${st.mtimeNs}`;
+      };
+      const s = await createSession(own.daemon, { agentId: 'fixture', cwd: own.workDir, name: 'kept' });
+      const c = await TermClient.direct(own.daemon, s.id);
+      await c.waitFor('FIXTURE READY');
+      await eventually(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(s.id), 5_000, 'the first save');
+      await sleep(700); // a save still pending is on disk by now
+      const before = stamp();
+      // Output (busy, then idle) and a second viewer change the session's status; none of it is saved.
+      c.type('echo hi\r');
+      await c.waitFor('ECHO hi');
+      const other = await TermClient.direct(own.daemon, s.id);
+      other.close();
+      await sleep(1_200);
+      expect(stamp()).toBe(before);
+      // A new name is.
+      await http(own.daemon, 'PATCH', `/host/v1/sessions/${s.id}`, { body: { name: 'renamed' } });
+      await eventually(() => fs.readFileSync(file, 'utf8').includes('renamed'), 5_000, 'the new name on disk');
+      expect(stamp()).not.toBe(before);
+      c.close();
+    } finally {
+      await own.cleanup();
     }
   });
 });

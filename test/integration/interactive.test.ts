@@ -27,6 +27,30 @@ describe('interactive sessions', () => {
     await eventually(async () => !isAlive(s.pid!), 10_000, 'program gone');
   });
 
+  test('a restart that overlaps another restart, or a delete, of the same session launches nothing extra', async () => {
+    const stopped = async () => {
+      const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+      const c = await TermClient.direct(ctx.daemon, s.id);
+      await c.waitFor('FIXTURE READY');
+      c.close();
+      expect((await http<{ status: string }>(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/terminate`)).body.status).toBe('exited');
+      return s.id;
+    };
+    // Both requests are in before either has the environment to launch with.
+    const twice = await stopped();
+    const [first, second] = await Promise.allSettled([ctx.daemon.sessions.restart(twice), ctx.daemon.sessions.restart(twice)]);
+    expect(first).toMatchObject({ status: 'fulfilled', value: { status: 'running' } });
+    expect(second).toMatchObject({ status: 'rejected', reason: { status: 409, code: 'session-running' } });
+
+    // Deleted while its restart waits: the program must not start for a session nobody can see.
+    const gone = await stopped();
+    const session = ctx.daemon.sessions.get(gone);
+    const restart = ctx.daemon.sessions.restart(gone);
+    await ctx.daemon.sessions.remove(gone);
+    await expect(restart).rejects.toMatchObject({ status: 404, code: 'session-not-found' });
+    expect(session.running).toBe(false);
+  });
+
   test('frames that are not protocol messages are ignored and the session keeps working', async () => {
     const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
     const c = await TermClient.direct(ctx.daemon, s.id);
@@ -167,7 +191,8 @@ describe('interactive sessions', () => {
     await c.waitFor(SHELL_PROMPT, 30_000);
     c.type('6*7\r');
     await c.waitFor(/^42\s*$/m);
-    c.type('Write-Host -ForegroundColor Green "GREEN-TEXT"\r');
+    // The command line itself must not contain the word being checked for colour.
+    c.type('Write-Host -ForegroundColor Green ("GREEN" + "-TEXT")\r');
     await c.waitFor('GREEN-TEXT');
     const green = await c.cellOf('GREEN-TEXT');
     expect(green?.isFgDefault()).toBe(false);

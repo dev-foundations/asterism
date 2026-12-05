@@ -86,27 +86,30 @@ export function isScrubbed(name: string): boolean {
 }
 
 /**
- * Case-insensitive environment builder (Windows variable names are case-insensitive).
+ * Environment builder. Windows variable names are case-insensitive (Path and PATH are one
+ * variable); on macOS and Linux http_proxy and HTTP_PROXY are two (`caseSensitive`).
  */
 export class EnvBuilder {
   private readonly vars = new Map<string, { name: string; value: string }>();
+  private readonly key: (name: string) => string;
 
-  constructor(base: Record<string, string | undefined> = {}) {
+  constructor(base: Record<string, string | undefined> = {}, caseSensitive = false) {
+    this.key = caseSensitive ? (name) => name : (name) => name.toUpperCase();
     for (const [k, v] of Object.entries(base)) if (typeof v === 'string') this.set(k, v);
   }
 
   set(name: string, value: string): void {
-    const key = name.toUpperCase();
+    const key = this.key(name);
     const existing = this.vars.get(key);
     this.vars.set(key, { name: existing?.name ?? name, value });
   }
 
   get(name: string): string | undefined {
-    return this.vars.get(name.toUpperCase())?.value;
+    return this.vars.get(this.key(name))?.value;
   }
 
   delete(name: string): void {
-    this.vars.delete(name.toUpperCase());
+    this.vars.delete(this.key(name));
   }
 
   names(): string[] {
@@ -176,7 +179,7 @@ export function composeEnv(
   shell: ShellEnv | null = null,
   exists: (dir: string) => boolean = isDir,
 ): Env {
-  const env = new EnvBuilder();
+  const env = new EnvBuilder({}, platform !== 'win32');
   if (platform === 'win32' && registry) {
     for (const [k, v] of Object.entries(base)) if (typeof v === 'string' && WINDOWS_SYSTEM_VARS.has(k.toUpperCase())) env.set(k, v);
     for (const [k, v] of Object.entries(registry.machine)) if (k.toUpperCase() !== 'PATH') env.set(k, v);
@@ -284,6 +287,16 @@ export function loginShell(platform: NodeJS.Platform = process.platform): string
 }
 
 /**
+ * The PATH the login shell is started with. macOS: the bare system PATH, to which
+ * path_helper (/etc/zprofile) adds the rest. Linux has no such step: a login has its PATH
+ * from PAM or sshd before any shell file runs, and Ubuntu's /etc/profile sets none, so the
+ * probe starts from what a login starts from. Otherwise /usr/local/bin would be missing.
+ */
+export function shellProbePath(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'linux' ? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' : '/usr/bin:/bin:/usr/sbin:/sbin';
+}
+
+/**
  * Runs the login shell the way a new Terminal window does (login + interactive, so both
  * ~/.zprofile and ~/.zshrc are read) from a clean, minimal environment, and returns what
  * it exports. Nothing of the service's own environment leaks in beyond who the user is.
@@ -303,7 +316,7 @@ export function readShellEnv(shell: string, base: Record<string, string | undefi
       USER: base.USER ?? user?.username ?? '',
       LOGNAME: base.LOGNAME ?? user?.username ?? '',
       SHELL: shell,
-      PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
+      PATH: shellProbePath(),
       TERM: 'xterm-256color',
     };
     for (const k of process.platform === 'linux' ? ['TMPDIR', ...LINUX_SESSION_VARS] : ['TMPDIR', '__CF_USER_TEXT_ENCODING']) {

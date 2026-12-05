@@ -49,8 +49,10 @@ const MAX_INPUT_CHARS = 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
 const FEATURES: HostFeature[] = ['archive', 'files', 'resume'];
 
-export function windowsBuild(): number {
-  const m = /^\d+\.\d+\.(\d+)/.exec(os.release());
+/** The Windows build (10.0.<build>); 0 elsewhere, where the third number is a kernel patch level. */
+export function windowsBuild(platform: NodeJS.Platform = process.platform, release = os.release()): number {
+  if (platform !== 'win32') return 0;
+  const m = /^\d+\.\d+\.(\d+)/.exec(release);
   return m ? Number(m[1]) : 0;
 }
 

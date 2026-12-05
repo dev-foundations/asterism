@@ -10,7 +10,8 @@
   registers a sign-in task that starts the service as you (never as SYSTEM, so the
   CLIs keep your login, PATH and settings), adds a Windows Firewall rule that allows
   the service port only from Tailscale addresses (one UAC prompt), adds a Start menu
-  entry and the `asterism` command, starts the service and prints this PC's pairing code.
+  entry and the `asterism` command, starts the service and prints the name to add this PC
+  with from another one.
 
 .PARAMETER Hub
   Optional. A PC that should list this one right away (its name in Tailscale, e.g. davinci),

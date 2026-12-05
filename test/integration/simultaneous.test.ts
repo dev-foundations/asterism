@@ -3,7 +3,7 @@
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { HostEvent } from '../../src/shared/protocol.ts';
-import { TermClient, createSession, eventually, getSession, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, getSession, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
 
@@ -53,12 +53,47 @@ describe('simultaneous connections', () => {
     await eventually(() => big.term.cols === 90 && big.term.rows === 25, 5_000, 'big viewer follows the new size');
 
     // Typing in the first viewer makes it active again: its size wins.
+    // (After the smaller size: the program already printed 140x40 once, when `big` attached.)
     big.type('echo back\r');
-    await big.waitFor('SIZE 140x40');
+    await big.waitFor(/SIZE 90x25[\s\S]*SIZE 140x40/);
     await eventually(() => small.term.cols === 140, 5_000, 'small viewer follows');
     big.close();
     small.close();
   });
+
+  test('a viewer in the UI that stops reading is brought up to date by the host; nobody keeps the whole output for it', async () => {
+    const size = { cols: 100, rows: 30 };
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, ...size });
+    const reader = await TermClient.direct(ctx.daemon, s.id, size);
+    const stalled = await TermClient.viaHub(ctx.daemon, ctx.daemon.config.machineId, s.id, size);
+    const leaving = await TermClient.viaHub(ctx.daemon, ctx.daemon.config.machineId, s.id, size);
+    for (const c of [reader, stalled, leaving]) await c.waitFor('FIXTURE READY');
+    let received = 0;
+    stalled.ws.on('message', (data) => (received += (data as Buffer).length));
+
+    // A browser tab that is frozen, or a link that stalls: the socket stays open and nothing is read.
+    stalled.ws.pause();
+    leaving.ws.pause();
+    const MiB = 1024 * 1024;
+    reader.type('flood 32\r');
+    await reader.waitFor('FLOOD DONE', 120_000);
+    expect((await getSession(ctx.daemon, s.id)).clients).toBe(3);
+
+    // One of them goes away while it is being held back: the host is told at once.
+    leaving.ws.terminate();
+    await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 2, 5_000, 'the viewer that left is detached on the host');
+
+    // The other reads again. It is sent what was on its way when it stopped, then the screen
+    // as it is now: not all 32 MiB.
+    stalled.ws.resume();
+    await stalled.waitFor('FLOOD DONE', 60_000);
+    expect(stalled.messages.filter((m) => m.type === 'reset')).toHaveLength(1);
+    expect(received).toBeLessThan(20 * MiB);
+    expect(await stalled.screen()).toEqual(await reader.screen());
+    reader.close();
+    stalled.close();
+    await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+  }, 240_000);
 
   test('six sessions run in parallel without crosstalk', async () => {
     const sessions = await Promise.all(
@@ -89,7 +124,15 @@ describe('simultaneous connections', () => {
         if (e.type === 'hello') for (const s of e.sessions) seen[i]!.set(s.name, s.status);
       }),
     );
-    await Promise.all(subscribers.map((ws) => new Promise((r) => ws.once('open', r))));
+    await Promise.all(
+      subscribers.map(
+        (ws) =>
+          new Promise((resolve, reject) => {
+            ws.once('open', resolve);
+            ws.once('error', reject);
+          }),
+      ),
+    );
     const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir, name: 'watched-session' });
     await eventually(() => seen.every((m) => m.get('watched-session') === 'running'), 10_000, 'both subscribers see it running');
     const c = await TermClient.direct(ctx.daemon, s.id);

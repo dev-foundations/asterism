@@ -114,7 +114,10 @@ describe('archiving sessions', () => {
     expect(archivedInState).toBeGreaterThan(0);
     c.close();
 
-    expect((await http<Answer>(ctx.daemon, 'POST', `${base}/restore`)).body.archivedAt).toBeUndefined();
+    // The status too: an error answer has no archive mark either.
+    const restored = await http<Answer>(ctx.daemon, 'POST', `${base}/restore`);
+    expect(restored.status).toBe(200);
+    expect(restored.body.archivedAt).toBeUndefined();
     expect((await http(ctx.daemon, 'DELETE', base)).status).toBe(204);
     expect((await http(ctx.daemon, 'GET', `/host/v1/sessions/${s.id}`)).status).toBe(404);
   });

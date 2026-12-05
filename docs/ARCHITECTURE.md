@@ -18,18 +18,18 @@
 
 Every PC runs the same **service** (`asterism serve`, Node.js + TypeScript). It plays two roles:
 
-- **Host** (every PC or Mac): owns the sessions on that machine. Each session is a CLI
-  started inside a pseudoterminal through `node-pty`, the terminal layer of VS Code
-  (Windows' ConPTY, or a Unix PTY on macOS). A headless xterm.js instance mirrors every
-  session's screen in memory.
+- **Host** (every PC, Mac or Linux machine): owns the sessions on that machine. Each
+  session is a CLI started inside a pseudoterminal through `node-pty`, the terminal layer
+  of VS Code (Windows' ConPTY, or a Unix PTY on macOS and Linux). A headless xterm.js
+  instance mirrors every session's screen in memory.
 - **Hub** (the PC you sit at): keeps the list of machines, holds a live WebSocket link to
   every host (its own included, over 127.0.0.1), aggregates their state, and serves the UI.
   Terminal sockets from the UI are piped to the right host.
 
 The UI is a React app with one xterm.js instance per open session. The desktop app is a
-thin WebView2 window around the same UI (Windows only; a Mac opens the UI in the
-browser). It exists to hand keyboard shortcuts to the terminal, start the service, sign
-in, flash the taskbar, and match its title bar to the UI's theme.
+thin WebView2 window around the same UI (Windows only; a Mac or a Linux desktop opens the
+UI in the browser). It exists to hand keyboard shortcuts to the terminal, start the
+service, sign in, flash the taskbar, and match its title bar to the UI's theme.
 
 ## Why this shape
 
@@ -75,9 +75,10 @@ conversations* below.
   2.5 s. `attention` means a BEL, OSC 9 or OSC 777 notification since the last keystroke.
   The title comes from OSC 0/2. These are standard terminal signals; the service never
   scrapes the screen.
-- **Stop** closes the pseudoconsole, like closing a terminal window: every program
-  attached to the console gets CTRL_CLOSE. If the program is still there after 5 s, the
-  process tree is killed.
+- **Stop** closes the pseudoconsole, like closing a terminal window: on Windows every
+  program attached to the console gets CTRL_CLOSE, on macOS and Linux the program gets
+  SIGHUP. If it is still there after 5 s, the process tree (its process group on macOS and
+  Linux) is killed.
 - **Archive** marks the record archived (`archivedAt`, kept in `sessions.json`, temporary
   sessions included) and stops the program as Stop does, also from *running*. The host
   refuses to archive a session that is working right now (starting, or output in the
@@ -88,10 +89,11 @@ conversations* below.
   record for good.
 - **Persistence boundary.** Sessions live as long as the service process on their
   machine. Closing the UI, network loss, sleep on the viewing PC or a hub restart
-  elsewhere do not affect them. If the service stops, you sign out or the PC reboots,
-  Windows closes the consoles. The session records stay (`sessions.json`) and reappear as
-  stopped, with Resume for agents (their conversations are remembered) and Restart for
-  shells. Scrollback is kept in memory only.
+  elsewhere do not affect them. If the service stops (an update, signing out of a Windows
+  PC or a Mac, a reboot), the programs end with it: Windows closes their consoles, and on
+  macOS and Linux their pseudoterminals close. The session records stay (`sessions.json`)
+  and reappear as stopped, with Resume for agents (their conversations are remembered) and
+  Restart for shells. Scrollback is kept in memory only.
 
 ## Protocol
 
@@ -178,7 +180,8 @@ Mac like any PC. What differs on a Mac (`env.ts`, `agents.ts`, `macos.ts`, `inst
 - **Start and stop**: a LaunchAgent with `KeepAlive` only after a failure (so
   `asterism stop`, which exits cleanly, is not undone) and `ProcessType Interactive`
   (normal priority for the service and the agents it starts; without it launchd
-  throttles the job). `asterism start` and `stop` go through launchd.
+  throttles the job). `asterism start` goes through launchd; `asterism stop` asks the
+  service itself to exit.
 - **Environment**: the login shell's exports, as above, with a UTF-8 `LANG` when the shell
   sets none (from the system language, as Terminal does). If the shell fails or takes more
   than 10 seconds, the service's own environment plus `~/.local/bin`, Homebrew and
@@ -231,9 +234,10 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
 
 ## Extending
 
-- **Another CLI agent**: add a profile to `agents` in `config.json` (id, name, command,
-  args, env). Nothing in the core is specific to Claude Code or Codex, apart from the
-  icons.
+- **Another CLI agent**: add a profile to `agents` in `config.json` (id, name, vendor,
+  kind, command, args, env, resume). What the core knows about Claude Code and Codex is
+  their icons and how each resumes a conversation (the recipes in `conversations.ts`);
+  another CLI names one of those recipes or brings its own.
 - **Intel Macs**: a `--x64` package and a test. **Alpine and other musl systems**: a
   Node.js and node-pty built for musl.
 - **Sessions that survive a service restart**: move `SessionManager` into a separate

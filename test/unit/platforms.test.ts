@@ -9,12 +9,13 @@ import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { builtinAgents } from '../../src/daemon/agents.ts';
 import { defaultDataDir } from '../../src/daemon/config.ts';
-import { composeEnv, fallbackUserPaths, linuxDefaultLang, parseShellEnvOutput, readShellEnv } from '../../src/daemon/env.ts';
+import { composeEnv, fallbackUserPaths, linuxDefaultLang, parseShellEnvOutput, readShellEnv, shellProbePath } from '../../src/daemon/env.ts';
+import { windowsBuild } from '../../src/daemon/hostApi.ts';
 import { linuxOsName, parseOsRelease, systemdUnitPath, userBusEnv } from '../../src/daemon/linux.ts';
 import { SleepGuard } from '../../src/daemon/macos.ts';
 import { Logger } from '../../src/daemon/logger.ts';
 import { ensurePtyHelperExecutable } from '../../src/daemon/session.ts';
-import { parseStatus, tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
+import { cliFinder, parseStatus, tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
 import { pathCrumbs, shortPath } from '../../src/web/lib/format.ts';
 import { createTarGz, listTar } from '../../scripts/targz.ts';
 
@@ -139,6 +140,37 @@ describe('session environment on Linux', () => {
     expect(linuxDefaultLang({})).toBeUndefined();
     expect(composeEnv({ ...service, LANG: 'POSIX' }, null, 'linux', { vars: { PATH: '/usr/bin' }, defaultLang: linuxDefaultLang({ LANG: 'POSIX' }) }).LANG).toBe('C.UTF-8');
   });
+
+  test('the login shell starts from the PATH a login starts from, so /usr/local/bin is kept', () => {
+    // Ubuntu's /etc/profile sets no PATH: a login has it from PAM before any shell file runs.
+    expect(shellProbePath('linux').split(':')).toEqual(['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin']);
+    // macOS: path_helper in /etc/zprofile adds the rest to the bare system PATH.
+    expect(shellProbePath('darwin')).toBe('/usr/bin:/bin:/usr/sbin:/sbin');
+  });
+
+  test('names that differ only in case stay two variables; on Windows they are one', () => {
+    const vars = { PATH: '/usr/bin', HTTP_PROXY: 'http://upper:3128', http_proxy: 'http://lower:3128' };
+    for (const platform of ['linux', 'darwin'] as const) {
+      const fromShell = composeEnv(service, null, platform, { vars });
+      expect([fromShell.HTTP_PROXY, fromShell.http_proxy]).toEqual(['http://upper:3128', 'http://lower:3128']);
+      // The same without the login shell (the service's own environment).
+      const inherited = composeEnv({ ...service, ...vars }, null, platform, null, () => false);
+      expect([inherited.HTTP_PROXY, inherited.http_proxy]).toEqual(['http://upper:3128', 'http://lower:3128']);
+    }
+    const windows = composeEnv({}, { machine: { TEMP: 'C:\\machine' }, user: { Temp: 'C:\\user' } }, 'win32');
+    expect(Object.entries(windows).filter(([name]) => name.toUpperCase() === 'TEMP')).toEqual([['TEMP', 'C:\\user']]);
+  });
+});
+
+describe('the Windows build number', () => {
+  test('is read on Windows only: a Linux kernel or macOS version is not a build', () => {
+    expect(windowsBuild('win32', '10.0.26100')).toBe(26100);
+    // WSL 2, Fedora and Debian 13 kernels have a third number; it used to be sent to viewers
+    // as a Windows build, which turned off re-wrapping in their terminals.
+    expect(windowsBuild('linux', '5.15.167.4-microsoft-standard-WSL2')).toBe(0);
+    expect(windowsBuild('linux', '6.12.48+deb13-amd64')).toBe(0);
+    expect(windowsBuild('darwin', '25.6.1')).toBe(0);
+  });
 });
 
 describe('Linux service and system', () => {
@@ -204,6 +236,26 @@ describe('Tailscale CLI', () => {
 
   test('Windows: PATH, then Program Files', () => {
     expect(tailscaleCliCandidates('win32', 'C:\\Tools;;', 'C:\\Program Files')).toEqual(['C:\\Tools\\tailscale.exe', 'C:\\Program Files\\Tailscale\\tailscale.exe']);
+  });
+
+  test('Tailscale installed after the service started is found without a restart', () => {
+    const installed = new Set<string>();
+    const looked: string[] = [];
+    const find = cliFinder(
+      () => ['/usr/local/bin/tailscale', '/usr/bin/tailscale'],
+      (file) => {
+        looked.push(file);
+        return installed.has(file);
+      },
+    );
+    expect(find()).toBeNull();
+    expect(find()).toBeNull();
+    installed.add('/usr/bin/tailscale');
+    expect(find()).toBe('/usr/bin/tailscale');
+    // A hit is remembered: no more looking.
+    const looks = looked.length;
+    expect(find()).toBe('/usr/bin/tailscale');
+    expect(looked.length).toBe(looks);
   });
 });
 

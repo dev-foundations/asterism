@@ -9,6 +9,7 @@
     "src/shared/**/*.ts",
     "scripts/**/*.ts",
     "test/**/*.ts",
+    "vite.config.ts",
     "vitest.config.ts"
   ]
 }

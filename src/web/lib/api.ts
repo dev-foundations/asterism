@@ -77,7 +77,6 @@ export const api = {
   rotateToken: () => request<LocalMachineDetails>('POST', '/api/local/rotate-token'),
   peers: () => request<TailnetPeer[]>('GET', '/api/tailscale/peers'),
   getWorkspace: () => request<unknown>('GET', '/api/workspace'),
-  putWorkspace: (data: unknown) => request<void>('PUT', '/api/workspace', data),
 };
 
 export function wsUrl(path: string): string {

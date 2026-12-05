@@ -27,10 +27,12 @@ In the source folder:
 npm ci
 npm run package          # Windows
 npm run package:mac      # macOS (Apple Silicon); runs on Windows too
+npm run package:linux    # Linux (x64 and ARM64); needs Docker
 ```
 
-Result: `release\Asterism-<version>-win-x64.zip` and
-`release\Asterism-<version>-macos-arm64.tar.gz`.
+Result: `release\Asterism-<version>-win-x64.zip`,
+`release\Asterism-<version>-macos-arm64.tar.gz`, and
+`release\Asterism-<version>-linux-x64.tar.gz` and `-linux-arm64.tar.gz`.
 
 ## 2. Install on the PC you work from
 
@@ -54,17 +56,17 @@ What the installer does:
   sign in. It runs as your user (not SYSTEM, not elevated), so each CLI sees exactly
   what it sees in your terminal: your PATH, your login, your config;
 - adds `asterism` to your user PATH and a Start menu entry;
-- starts the service and prints this PC's pairing code.
+- starts the service and prints the name to add this PC with from another one.
 
 Options: `-InstallDir <folder>` (give `uninstall.ps1` the same `-InstallDir`), `-Port 7420`,
-`-LocalOnly`, `-NoFirewall`, `-NoAutostart`, `-NoShortcuts`, `-NoPath`, `-Force` (do not ask
-before stopping a running service during an update).
+`-LocalOnly`, `-Hub <pc>` (section 3), `-NoFirewall`, `-NoAutostart`, `-NoShortcuts`,
+`-NoPath`, `-Force` (do not ask before stopping a running service during an update).
 
 ## 3. Install on a remote PC
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.7.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.8.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -106,9 +108,9 @@ app running and signed in with the same account as the PC you work from:
    on the [releases page](https://github.com/dev-foundations/asterism/releases)):
    ```bash
    cd ~/Downloads
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.7.0/Asterism-0.7.0-macos-arm64.tar.gz
-   tar -xzf Asterism-0.7.0-macos-arm64.tar.gz
-   bash Asterism-0.7.0-macos-arm64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.0/Asterism-0.8.0-macos-arm64.tar.gz
+   tar -xzf Asterism-0.8.0-macos-arm64.tar.gz
+   bash Asterism-0.8.0-macos-arm64/install.sh
    ```
    No administrator password is needed. A copy downloaded with a browser works too:
    the installer removes the quarantine mark from what it installs. At the end it prints
@@ -240,7 +242,7 @@ server: the PC you work from refuses tagged callers.
   folder on that machine, and a folder already used by a project selects that project.
   Otherwise the session starts a new project named after its folder, or one you name.
   Enter starts it. *Advanced options* holds the name, extra arguments that go straight
-  to the CLI (for example `--continue` for Claude Code or `resume` for Codex), whether
+  to the CLI (for example `--model opus` for Claude Code or `--search` for Codex), whether
   it keeps running when you close the window, and starting it in the background. The
   dialog remembers the last agent and machine.
 - **Projects**: the switch at the top of the sessions panel groups it by **Machines** or
@@ -259,9 +261,9 @@ server: the PC you work from refuses tagged callers.
   for its session's actions. Closing a pane or tab never stops the session.
 - **Reconnect**: open the session again from the sessions panel or the dashboard. If
   the network drops, the view reconnects by itself and shows the exact current screen.
-- **Stop / Restart / Archive / Delete** from the buttons on a session's row in the
-  sessions panel (shown on hover and on the active session), the pane menu (`…`), the
-  details panel or a right-click in the lists.
+- **Stop / Restart / Archive / Delete** from the pane menu (`…`), the details panel or a
+  right-click in the lists; Archive and Delete also from the buttons on a session's row
+  in the sessions panel (shown on hover and on the active session).
   - **Archive** puts a session away: its program stops, and it leaves the sessions panel
     for the **Archive** page (the icon after Projects on the left edge). It asks first
     only when the session is *Working*; otherwise the notice offers **Undo**. On the
@@ -317,8 +319,9 @@ Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 PATH entry and firewall rule, and moves its settings, tokens and machines to Asterism.
 
 On a Mac, download the new release and run its `install.sh` the same way. It asks before
-stopping the running service (`--force` does not ask); the sessions on that Mac end and
-show as stopped. Settings, tokens and machines are kept.
+stopping the running service; with nobody to answer (a script, no terminal) it stops only
+with `--force`. The sessions on that Mac end and show as stopped. Settings, tokens and
+machines are kept.
 
 On a Linux server, the same: download the new release and run its `install.sh`. It asks
 before stopping the running service; with nobody to answer (a script, no terminal) it
@@ -358,13 +361,15 @@ asterism status         service, Tailscale and session status
 asterism pair           print this PC's pairing code
 asterism rotate-token   invalidate the pairing code (managing PCs must pair again)
 asterism start | stop   start the service / stop it (ends this PC's sessions)
+asterism join <pc>      let the PC you work from (its Tailscale name) manage this one
 asterism serve          run the service in the foreground (what the sign-in task or service runs)
 asterism version        print the installed version
+asterism help           list these commands
 ```
 
-On a Mac, `asterism start` and `stop` go through launchd, so the LaunchAgent keeps
-managing the service; a service you stopped stays stopped until `asterism start` or the
-next login.
+On a Mac, `asterism start` goes through launchd, so the LaunchAgent keeps managing the
+service, and `asterism stop` ends it cleanly, so launchd does not start it again: it stays
+stopped until `asterism start` or the next login.
 
 On Linux, `asterism start` starts the systemd service when it is installed, and `asterism
 stop` ends it cleanly, so systemd does not start it again; it stays stopped until `asterism
@@ -394,8 +399,9 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 
 ## Adding other CLI agents
 
-Add entries to `agents` in `%LOCALAPPDATA%\Asterism\config.json` and restart
-the service (`asterism stop`, then `asterism start`, or sign out and in):
+Add entries to `agents` in `config.json` (`%LOCALAPPDATA%\Asterism\` on Windows,
+`~/Library/Application Support/Asterism/` on a Mac, `~/.local/share/asterism/` on Linux)
+and restart the service (`asterism stop`, then `asterism start`):
 
 ```json
 "agents": [
@@ -404,7 +410,8 @@ the service (`asterism stop`, then `asterism start`, or sign out and in):
 ]
 ```
 
-An entry with a built-in id (`claude`, `codex`, `pwsh`, `cmd`) replaces that profile.
+An entry with a built-in id (`claude`, `codex`; `pwsh` and `cmd` on Windows, `shell` on a
+Mac or Linux) replaces that profile.
 
 **Resume** works for any entry whose command is `claude` or `codex` (wherever it is
 installed). For another CLI, `"resume"` tells Asterism how it continues a conversation:

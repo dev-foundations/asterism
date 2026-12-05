@@ -200,6 +200,9 @@ export function createHubApi(deps: HubApiDeps) {
 
     const closeBoth = (code: number, reason: string) => {
       if (resumeTimer) clearInterval(resumeTimer);
+      // A socket still held back never reads the host's answer to the close, and would stay
+      // attached to the session there until ws gives up waiting (30 s).
+      up.resume();
       const safeCode = code >= 4000 && code < 5000 ? code : code === 1000 ? 1000 : 4500;
       if (down.readyState === WebSocket.OPEN || down.readyState === WebSocket.CONNECTING) down.close(safeCode, reason.slice(0, 120));
       if (up.readyState === WebSocket.OPEN) up.close(1000, 'viewer left');
@@ -212,14 +215,13 @@ export function createHubApi(deps: HubApiDeps) {
     up.on('message', (data, isBinary) => {
       if (down.readyState !== WebSocket.OPEN) return;
       down.send(data, { binary: isBinary });
-      const raw = (up as unknown as { _socket?: { pause(): void; resume(): void } })._socket;
-      if (raw && down.bufferedAmount > PROXY_HIGH_WATER && !resumeTimer) {
-        raw.pause();
+      if (down.bufferedAmount > PROXY_HIGH_WATER && !resumeTimer) {
+        up.pause();
         resumeTimer = setInterval(() => {
           if (down.readyState !== WebSocket.OPEN || down.bufferedAmount < PROXY_HIGH_WATER / 4) {
             clearInterval(resumeTimer);
             resumeTimer = undefined;
-            raw.resume();
+            up.resume();
           }
         }, 50);
       }

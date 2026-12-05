@@ -46,8 +46,10 @@ Building needs the .NET 10 SDK.
 - One instance per user session (mutex `Local\Asterism.Desktop`); launching again focuses the open window.
 - Startup: read `config.json`; if `/healthz` fails, start the daemon (hidden, detached, not tied to the window), poll
   every 250 ms for up to 20 s re-reading `config.json`, then sign in. Failures show an error page with Retry.
-- Only `http://127.0.0.1:{port}` loads inside the window. Other http/https links and `window.open` go to the default
-  browser; other schemes are blocked. Clipboard read and notifications are allowed for the app origin only.
+- Only `http://127.0.0.1:{port}` loads as the window's page; file previews load in frames inside it, from
+  `http://p<label>.localhost:{previewPort}`. Other http/https links go to the default browser, and so does
+  `window.open` when a click started it (a page that opens a window by itself is ignored); other schemes are blocked.
+  Clipboard read and notifications are allowed for the app origin only.
 - Window bounds, maximized state and the last theme choice are saved to `desktop.json` in the data dir. Before
   the page reports a theme, the window uses that choice (System follows the Windows app mode). WebView2 data lives
   in `<dataDir>\webview2`.

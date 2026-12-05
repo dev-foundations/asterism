@@ -159,10 +159,6 @@ export class AgentRegistry {
     this.list = [...merged.values()];
   }
 
-  profiles(): AgentProfile[] {
-    return this.list;
-  }
-
   get(id: string): AgentProfile | undefined {
     return this.list.find((a) => a.id === id);
   }

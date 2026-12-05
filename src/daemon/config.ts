@@ -67,7 +67,7 @@ export function newToken(): string {
 export function readJson<T>(file: string): T | undefined {
   try {
     // Windows PowerShell 5.1 writes UTF-8 with a BOM; JSON.parse rejects it.
-    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')) as T;
+    return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as T;
   } catch {
     return undefined;
   }
@@ -77,8 +77,14 @@ export function readJson<T>(file: string): T | undefined {
 export function writeJsonAtomic(file: string, data: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    // The file in place stays as it was; the temp file must not pile up with every failed save.
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -96,7 +102,7 @@ function readConfigFile(file: string): Partial<DaemonConfig> | undefined {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text.replace(/^﻿/, ''));
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (err) {
     throw new Error(`${file} is not valid JSON (${(err as Error).message}). Fix it, or delete it to start over with a new identity and new tokens.`);
   }

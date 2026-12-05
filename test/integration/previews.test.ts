@@ -22,11 +22,12 @@ interface Reply {
 }
 
 /** A request to the preview listener as a browser makes it: to 127.0.0.1, naming the preview in Host. */
-function previewGet(url: string, headers: Record<string, string> = {}, opts: { method?: string; abortAfter?: number; host?: string } = {}): Promise<Reply> {
+function previewGet(url: string, headers: Record<string, string> = {}, opts: { method?: string; abortAfter?: number; host?: string; rawPath?: string } = {}): Promise<Reply> {
   const u = new URL(url);
   return new Promise((resolve, reject) => {
     const req = nodeHttp.request(
-      { host: '127.0.0.1', port: Number(u.port), path: u.pathname + u.search, method: opts.method ?? 'GET', headers: { host: opts.host ?? u.host, ...headers } },
+      // rawPath: sent as written. The URL parser above folds ".." and "%2e%2e" segments away.
+      { host: '127.0.0.1', port: Number(u.port), path: opts.rawPath ?? u.pathname + u.search, method: opts.method ?? 'GET', headers: { host: opts.host ?? u.host, ...headers } },
       (res) => {
         const chunks: Buffer[] = [];
         let n = 0;
@@ -140,9 +141,14 @@ describe('file previews', () => {
   test('hidden files, links out of the folder, odd names and foreign hosts are refused', async () => {
     const url = (await mint([path.join(site, 'index.html')])).body.url;
     const base = url.replace(/index\.html$/, '');
-    for (const rel of ['.env', '.git/config', 'gitlink/config', 'up/outside.txt', '%2e%2e/outside.txt', '..%2Foutside.txt', '..%5Coutside.txt', 'index.html:stream', 'nope.html']) {
+    for (const rel of ['.env', '.git/config', 'gitlink/config', 'up/outside.txt', '..%2Foutside.txt', '..%5Coutside.txt', 'index.html:stream', 'nope.html']) {
       expect((await previewGet(base + rel)).status, rel).toBe(404);
     }
+    // Dot segments have to be sent as written to reach the listener at all.
+    for (const rawPath of ['/%2e%2e/outside.txt', '/../outside.txt', '/x/%2E%2E/%2e%2e/outside.txt', '/..%2f..%2foutside.txt']) {
+      expect((await previewGet(url, {}, { rawPath })).status, rawPath).toBe(404);
+    }
+    expect((await previewGet(url, {}, { rawPath: '/index.html' })).status).toBe(200);
     expect((await previewGet(url, {}, { host: `127.0.0.1:${ctx.daemon.previewPort}` })).status).toBe(421);
     expect((await previewGet(url, {}, { host: `p${'0'.repeat(48)}.localhost:${ctx.daemon.previewPort}` })).status).toBe(404);
     expect((await previewGet(url, {}, { method: 'POST' })).status).toBe(405);
@@ -154,8 +160,11 @@ describe('file previews', () => {
   test('a viewer that leaves stops the transfer', async () => {
     const url = (await mint([path.join(site, 'big.bin')])).body.url;
     const r = await previewGet(url, {}, { abortAfter: 64 * 1024 });
+    // The transfer had started (an error answer is short as well), and it was cut short.
+    expect(r.status).toBe(200);
+    expect(r.body.length).toBeGreaterThanOrEqual(64 * 1024);
     expect(r.body.length).toBeLessThan(48 << 20);
-    await eventually(() => expect(ctx.daemon.previewStreams()).toBe(0), 5_000);
+    await eventually(() => ctx.daemon.previewStreams() === 0, 5_000, 'no transfer left open');
   });
 
   test('a busy preview port does not stop the service; previews say they are unavailable', async () => {

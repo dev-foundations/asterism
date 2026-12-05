@@ -30,8 +30,6 @@ export function localTailscaleAddresses(): { ipv4?: string; ipv6?: string } {
   return out;
 }
 
-let cliPath: string | null | undefined;
-
 /**
  * Where the Tailscale CLI may be, in order. A service started by launchd only has
  * /usr/bin:/bin:/usr/sbin:/sbin on PATH, so the usual macOS places are listed explicitly:
@@ -49,11 +47,17 @@ export function tailscaleCliCandidates(platform: NodeJS.Platform = process.platf
   return [...new Set([...fromPath, ...known])];
 }
 
-function tailscaleCli(): string | null {
-  if (cliPath !== undefined) return cliPath;
-  cliPath = tailscaleCliCandidates().find((c) => fs.existsSync(c)) ?? null;
-  return cliPath;
+/**
+ * Looks for the CLI among the candidates. Only a hit is remembered: Tailscale may be
+ * installed after the service started, and a remembered miss would refuse every caller
+ * from another machine ("whois failed") until the service is restarted.
+ */
+export function cliFinder(candidates: () => string[], exists: (file: string) => boolean = fs.existsSync): () => string | null {
+  let found: string | undefined;
+  return () => (found ??= candidates().find((c) => exists(c))) ?? null;
 }
+
+const tailscaleCli = cliFinder(() => tailscaleCliCandidates());
 
 /**
  * The macOS app's binary acts as the CLI only when it looks started from a shell (it

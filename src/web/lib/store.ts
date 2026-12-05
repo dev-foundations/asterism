@@ -458,7 +458,11 @@ export function openSession(ref: SessionRef, opts: { newTab?: boolean; split?: '
   setPage('sessions');
   const found = locate(state.tabs, ref);
   if (found && !opts.split) {
-    set({ activeTabId: found.tab.id, tabs: state.tabs.map((t) => (t.id === found.tab.id ? { ...t, activePaneId: found.pane.id } : t)) });
+    // Another pane of that tab may be maximized, which hides this one: that ends here.
+    set({
+      activeTabId: found.tab.id,
+      tabs: state.tabs.map((t) => (t.id === found.tab.id ? { ...t, activePaneId: found.pane.id, maximizedPaneId: t.maximizedPaneId === found.pane.id ? t.maximizedPaneId : undefined } : t)),
+    });
     focusSoon(ref);
     return;
   }
@@ -595,8 +599,11 @@ function placePreview(preview: PreviewRef): void {
   const key = previewKey(preview);
   // Already shown: bring its tab forward (the page reloads, as the file may have changed).
   for (const t of state.tabs) {
-    if (leaves(t.root).some((l) => l.preview && previewKey(l.preview) === key)) {
-      set({ activeTabId: t.id });
+    const shown = leaves(t.root).find((l) => l.preview && previewKey(l.preview) === key);
+    if (shown) {
+      // Hidden behind a maximized pane of its tab: that ends, so the file is on screen.
+      const hidden = t.maximizedPaneId !== undefined && t.maximizedPaneId !== shown.id;
+      set(hidden ? { activeTabId: t.id, tabs: state.tabs.map((x) => (x.id === t.id ? { ...x, maximizedPaneId: undefined } : x)) } : { activeTabId: t.id });
       return;
     }
   }
@@ -704,6 +711,9 @@ export function setSplitSizesIn(tabId: string, splitId: string, sizes: number[])
 
 export function toggleMaximize(tabId: string, paneId: string): void {
   set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, activePaneId: paneId, maximizedPaneId: t.maximizedPaneId ? undefined : paneId } : t)) }));
+  // The pane moves on the page, which takes the keyboard away from its terminal (and the
+  // button that was clicked is gone).
+  if (get().activeTabId === tabId) focusActivePaneSoon();
 }
 
 export function hasNeighbor(dir: 'left' | 'right' | 'up' | 'down'): boolean {

@@ -639,10 +639,6 @@ export class Session extends EventEmitter<SessionEvents> {
     if (cs.desired) this.applySize(cs.desired);
   }
 
-  get clientCount(): number {
-    return this.clients.size;
-  }
-
   private applySize(size: Size): void {
     if (size.cols === this.cols && size.rows === this.rows) return;
     this.cols = size.cols;

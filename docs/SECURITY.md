@@ -23,7 +23,7 @@ uses like a password for that machine.
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
 | Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
-| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1` and `POST /hub/v1/join` (never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`). A request from a web page (one with an `Origin` header) is refused in every case |
+| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1`, `POST /hub/v1/join` and `GET /healthz` (the app's name and version; never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`). `/healthz`: a passing identity check, so any tailnet device when it is `off`. A request from a web page (one with an `Origin` header) is refused in every case |
 | Previews | `127.0.0.1:7421` and `[::1]:7421` (`previewPort`, default port + 1) | Files of the folders you preview, read-only, at `http://p<label>.localhost:7421/` | Programs on this computer that know a preview's address, while it is active (see below) |
 
 Nothing listens on the LAN or public interfaces. On Windows the installer's firewall rule
@@ -43,7 +43,8 @@ can narrow it further.
   `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`
   (on a Mac or Linux, the data folder is created readable by you only, and its JSON files
   too). On a shared Linux server, other users can connect to `127.0.0.1:7420` like any
-  local port, but without the tokens they get nothing.
+  local port, but without the tokens they get only the app's version (`/healthz`) and the
+  page that says to sign in.
 - Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, which defeats
   DNS-rebinding pages.
 - WebSocket upgrades and state-changing requests must come from the UI's own origin.
@@ -56,9 +57,12 @@ can narrow it further.
   (WireGuard) encrypts and authenticates the device.
 - **Identity** (`tailscale.identityCheck` in `config.json`):
   - `same-user` (default): `tailscale whois` must show that the calling device belongs to
-    the same Tailscale user as this machine. Tagged devices are refused unless listed.
+    the same Tailscale user as this machine, or to a login listed in
+    `tailscale.allowedLogins` (how a tagged server, which has no user, says who may manage
+    it).
   - `allowlist`: only the logins in `tailscale.allowedLogins`.
   - `off`: any tailnet device that has the token.
+  - A tagged calling device has no login, so `same-user` and `allowlist` always refuse it.
 - **No web pages**: a request with an `Origin` header is refused, whatever its identity or
   token. Browsers add that header to every POST and every WebSocket; a hub and
   `asterism join` never send it. A page open in a browser on one of your own devices does
@@ -88,8 +92,11 @@ can narrow it further.
   root once (`loginctl enable-linger <user>`), and the installer prints that command
   rather than asking for a password. `install.sh` refuses to run under `sudo`. Installing
   as root works, but then every agent runs as root; the installer warns.
-- Each session gets a fresh-terminal environment and never inherits variables from the
-  process that started the service.
+- Each session gets a fresh-terminal environment, built from your saved variables
+  (Windows) or your login shell (macOS, Linux) and not from whatever started the service.
+  From the service it keeps only the per-logon system values and the variables that say
+  who you are; if neither source can be read, it uses the service's environment without
+  the markers of a nested agent session (see ARCHITECTURE.md).
 - The folder browser lists folder names only, and only for authenticated callers, who
   could open a shell anyway.
 
@@ -157,7 +164,7 @@ administrators). On Linux, what the service prints to stderr goes to your journa
 |---|---|
 | `config.json` | Port, tokens, identity-check mode, custom agents |
 | `machines.json` | Machines this hub manages, with their host tokens |
-| `sessions.json` | Session names, agents, folders, timestamps, the id of each agent session's conversation (no terminal content) |
+| `sessions.json` | Session names, agents, arguments, projects, folders, timestamps, the id of each agent session's conversation (no terminal content) |
 | `workspace.json` | Tabs and split layout |
 | `daemon.json` | How to restart the service (used by the desktop app) |
 | `preview.key` | Key that gives each previewed folder its own stable address |
@@ -170,7 +177,10 @@ administrators). On Linux, what the service prints to stderr goes to your journa
 
 - **Pairing code / host token leaked**: run `asterism rotate-token` on that machine, then pair
   it again from your hub.
-- **`uiToken` leaked**: edit `config.json` and delete `uiToken`; a new one is generated
-  at the next start. Then sign in again from the Start menu entry.
+- **`uiToken` leaked**: run `asterism stop` first, then delete `uiToken` from
+  `config.json` and run `asterism start`: a new one is generated. Sign in again from the
+  Start menu entry or with `asterism open`. In that order: the running service keeps
+  accepting the old token until it stops, and with the token already deleted `asterism`
+  can no longer tell it to.
 - **Shared tailnet**: keep `identityCheck` on `same-user` or use an allow-list, and use
   Tailscale ACLs to limit who can reach port 7420.

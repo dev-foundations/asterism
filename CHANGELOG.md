@@ -18,6 +18,29 @@
   set (`tailscale.allowedLogins`), instead of a bare identity error.
 - Releases: `npm run package:linux` builds both Linux packages. It compiles the terminal
   library in Docker against the oldest supported glibc and checks what it needs.
+- Fixes, on every system:
+  - Tailscale installed after the service started is found without restarting the
+    service. Until now, adding that machine failed with *whois failed*.
+  - A Restart or Resume that overlapped a Delete of the same session could start the
+    program for a session that no longer existed. Two at once now answer the second with
+    *Session is still running* instead of an internal error.
+  - `install.sh --port` or `--hub` without a value says what is missing (Mac and Linux).
+  - `sessions.json` is written only when what it holds changes, not at every change of a
+    session's status.
+  - SECURITY.md: the steps for a leaked `uiToken` now work (the old ones left the token
+    valid and locked `asterism` out), and the identity-check modes are described as they
+    behave.
+  - Opening a session, or a file, that sat behind a maximized pane of its tab did nothing
+    you could see: the tab stayed on the maximized pane. It now comes into view. Maximize
+    and Restore leave the keyboard in the terminal.
+  - On a Mac or Linux machine, variables whose names differ only in case (`http_proxy`
+    and `HTTP_PROXY`) are both kept; one used to replace the other.
+  - A viewer that left while its connection was backed up stayed attached to the session
+    for 30 more seconds.
+  - A token rotation that cannot be saved now changes nothing. It used to leave This
+    computer refusing its own hub until the service restarted.
+  - Terminals of a machine that is not Windows are never treated as Windows consoles
+    (the third number of a Linux kernel version was read as a Windows build).
 
 ## 0.7.0 — unreleased
 

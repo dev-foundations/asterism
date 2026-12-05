@@ -203,6 +203,52 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     expect(new Set(sent.map((f) => f.url)).size).toBe(2);
   });
 
+  test('a session behind a maximized pane comes into view when it is opened, and Maximize keeps the keyboard', async () => {
+    const first = ctx.daemon.sessions.list().find((s) => s.name === 'ui-smoke')!;
+    const second = ctx.daemon.sessions.list().find((s) => s.id !== first.id)!;
+    const screenOf = async (id: string) => (await terminals()).find((t) => t.key.endsWith(id))?.text ?? '';
+    const paneCount = () => page.locator('.pane').count();
+    /** Waits until the terminal of the pane with this title has the keyboard. */
+    const keyboardIn = (title: string) =>
+      page.waitForFunction(
+        (t) => {
+          const el = document.activeElement;
+          return el?.classList.contains('xterm-helper-textarea') === true && el.closest('.pane')?.querySelector('.pane-title')?.textContent?.includes(t) === true;
+        },
+        title,
+        { timeout: 5_000 },
+      );
+    const firstPane = '.pane:has(.pane-title:has-text("ui-smoke"))';
+    expect(second.name).not.toContain('ui-smoke');
+
+    // Maximized, the first session is alone on screen and keeps the keyboard: the pane moves
+    // on the page, and the button that was clicked is gone.
+    await page.click(`${firstPane} button[aria-label="Maximize pane"]`);
+    await page.waitForSelector(`${firstPane} button[aria-label="Restore layout"]`);
+    expect(await paneCount()).toBe(1);
+    await keyboardIn('ui-smoke');
+
+    // The other one is opened from the sessions panel: it must come into view, with the keyboard.
+    await page.click(`[data-testid="panel-left"] .tree-row[data-session="${second.id}"] .tree-session`);
+    await eventually(async () => (await paneCount()) === 2, 5_000, 'the opened session is on screen');
+    await keyboardIn(second.name);
+    await page.keyboard.type('echo opened-behind-a-maximized-pane');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await screenOf(second.id)).includes('ECHO opened-behind-a-maximized-pane'), 15_000, 'what is typed reaches the opened session');
+
+    // The same after Restore.
+    await page.click('.pane.focused button[aria-label="Maximize pane"]');
+    await page.waitForSelector('.pane.focused button[aria-label="Restore layout"]');
+    await keyboardIn(second.name);
+    await page.click('.pane.focused button[aria-label="Restore layout"]');
+    await page.waitForSelector('.pane.focused button[aria-label="Maximize pane"]');
+    await keyboardIn(second.name);
+    await page.keyboard.type('echo after-restore');
+    await page.keyboard.press('Enter');
+    await eventually(async () => (await screenOf(second.id)).includes('ECHO after-restore'), 15_000, 'what is typed after Restore reaches the session');
+    expect(await paneCount()).toBe(2);
+  });
+
   test('the theme is applied before the app runs (no flash), from a script that is never cached stale', async () => {
     // With the app bundle blocked, only public/theme.js can have set the theme.
     const p = await browser.newPage({ colorScheme: 'light', viewport: { width: 1200, height: 800 } });
