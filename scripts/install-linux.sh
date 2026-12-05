@@ -179,7 +179,9 @@ put_back() {
   [ -d "$OLD" ] || return 0 # a first install has nothing to go back to
   step "Putting Asterism ${OLD_VERSION:-} back"
   if user_systemd; then systemctl --user stop "$UNIT" >/dev/null 2>&1; fi
-  stop_pid "$(json_value "$DATA_DIR/daemon.json" pid "")" # the new copy, started without systemd
+  # The new copy, started without systemd. Read without node, which would not ignore a second
+  # Ctrl-C (it resets ignored signals when it starts); the daemon writes daemon.json itself.
+  stop_pid "$(sed -n 's/.*"pid": *\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/daemon.json" 2>/dev/null | head -n 1)"
   rm -rf "$APP_HOME"
   mv "$OLD" "$APP_HOME"
   if [ -f "$UNDO/config.json" ]; then cp -p "$UNDO/config.json" "$DATA_DIR/config.json"; fi
@@ -208,13 +210,13 @@ start_previous() { # only if it was running when this installer began
   else
     "$APP_HOME/asterism" start >/dev/null 2>&1
   fi
-  local port _
-  port="$(json_value "$DATA_DIR/config.json" port 7420)"
+  local _
+  # config.json is the previous one again (put back, or never changed): its port is CURRENT_PORT.
   for _ in $(seq 1 60); do
-    healthy "$port" && break
+    healthy "$CURRENT_PORT" && break
     sleep 0.5
   done
-  if healthy "$port"; then
+  if healthy "$CURRENT_PORT"; then
     warn "Asterism ${OLD_VERSION:-} runs again, as before this update (its sessions ended)."
   else
     warn "Asterism ${OLD_VERSION:-} did not start either: see $DATA_DIR/logs/daemon.log and: journalctl --user -u $UNIT"
@@ -222,9 +224,11 @@ start_previous() { # only if it was running when this installer began
 }
 on_exit() {
   local status=$?
+  # Finish putting things back even if Ctrl-C is pressed again, the connection drops or the
+  # output goes nowhere: signals ignored here (not caught) are ignored by the commands run
+  # below too, so a second Ctrl-C cannot end an rm or mv half way.
+  trap '' HUP INT TERM PIPE
   trap - EXIT
-  # Finish putting things back even if a second Ctrl-C or hang-up comes meanwhile.
-  trap ':' HUP INT TERM
   set +e
   if [ "$STAGE" = swapped ]; then put_back; fi
   # Before the new copy goes: until the swap, its node is the one that reads config.json.
@@ -235,9 +239,10 @@ on_exit() {
 trap on_exit EXIT
 # Ctrl-C, or the SSH connection dropping, ends the installer through on_exit too, which bash
 # would otherwise do with a status of 0 (or, for Ctrl-C, not at all while a command runs).
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# The next signal is ignored from then on, so it cannot end on_exit before it begins.
+trap 'trap "" HUP INT TERM PIPE; exit 129' HUP
+trap 'trap "" HUP INT TERM PIPE; exit 130' INT
+trap 'trap "" HUP INT TERM PIPE; exit 143' TERM
 
 # ------------------------------------------------------------------ the new copy, checked before anything stops
 step "Preparing Asterism $VERSION"

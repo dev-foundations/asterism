@@ -121,8 +121,9 @@ OLD="$APP_HOME.old.$$"
 STAGE=prepare # prepare, stopped, swapped (the new copy is in place), finished
 on_exit() {
   local status=$?
-  # A second Ctrl-C, or writing to a terminal that has gone, must not cut this short.
-  trap ':' HUP INT TERM
+  # A second Ctrl-C, a terminal that has gone or output that goes nowhere must not cut this
+  # short: signals ignored here (not caught) are ignored by the commands run below too.
+  trap '' HUP INT TERM PIPE
   set +e
   rm -rf "$NEW"
   if [ "$STAGE" = stopped ] && [ -n "$RECORDED_PID$HEALTH_PID" ] && ! healthy "$CURRENT_PORT"; then
@@ -135,10 +136,11 @@ on_exit() {
   exit "$status"
 }
 trap on_exit EXIT
-# Ctrl-C or a closed terminal end the installer through on_exit too, with a failure status.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# Ctrl-C or a closed terminal end the installer through on_exit too, with a failure status;
+# the next signal is ignored from then on, so it cannot end on_exit before it begins.
+trap 'trap "" HUP INT TERM PIPE; exit 129' HUP
+trap 'trap "" HUP INT TERM PIPE; exit 130' INT
+trap 'trap "" HUP INT TERM PIPE; exit 143' TERM
 step "Preparing Asterism $VERSION"
 NODE_TGZS=("$HERE"/runtime/node-v*-darwin-*.tar.gz)
 NODE_TGZ="${NODE_TGZS[0]}"
