@@ -146,9 +146,15 @@ name one or bring their own (`resume` in `config.json`).
   conversation never had a message (`claude --resume <id>` says "No conversation found"):
   the agent starts again with a new id, quietly. A Codex session before its first message
   has no id yet and simply starts again.
-- **Gone.** Otherwise, the conversation was deleted or moved: the host forgets the id,
-  opens the agent's list, and sets `resumeFailedAt` so the UI can say why (on Windows the
-  new console clears the screen).
+- **Gone.** Otherwise, the conversation was deleted or moved: the host opens the agent's
+  list and sets `resumeFailedAt` so the UI can say why (on Windows the new console clears
+  the screen).
+- **Or the agent cannot start at all.** A mistake in its settings or a broken update also
+  ends a resume at once, so the id is forgotten only once the launch that follows (the
+  list, or the new conversation) has stayed up: it is still running 15 s later, or ended
+  any other way. If it ends at once too, the agent was at fault, not the conversation: the
+  id stays (a new conversation started in place of one believed empty gives it back), and
+  the next Resume tries it again. Until then the saved `sessions.json` keeps the id.
 - **Arguments.** The session's own arguments are kept, except the ones that already
   choose a conversation (`--continue`, `--resume`, `--session-id`, `--fork-session`; a
   Codex `resume` or `fork` subcommand), which Resume and New conversation replace. Created

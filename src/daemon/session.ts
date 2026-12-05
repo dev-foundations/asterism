@@ -221,7 +221,7 @@ export class Session extends EventEmitter<SessionEvents> {
   resumeMode?: () => ResumeMode | undefined;
   /** When Enter was pressed during this run (a Codex conversation starts at such a moment). */
   readonly enterTimes: number[] = [];
-  /** When Resume last fell back to the agent's list because the conversation was gone. */
+  /** When Resume last fell back to the agent's list because the conversation could not be continued. */
   resumeFailedAt?: number;
 
   private pty?: IPty;

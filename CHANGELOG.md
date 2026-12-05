@@ -26,6 +26,11 @@
     `daemon.log` says why, and INSTALL.md says how to bring it back. A list of the wrong
     shape no longer stops the service from starting, and an entry it cannot use is dropped
     alone.
+  - A Resume that ended at once because the agent itself could not start (a mistake in its
+    settings, a broken update) made Asterism forget the conversation: from then on Resume
+    opened the agent's list, also after the cause was fixed. The conversation is now
+    forgotten only when the list that opens in its place stays up; if that ends at once too,
+    the next Resume continues the conversation.
   - Tailscale installed after the service started is found without restarting the
     service. Until now, adding that machine failed with *whois failed*.
   - A Restart or Resume that overlapped a Delete of the same session could start the

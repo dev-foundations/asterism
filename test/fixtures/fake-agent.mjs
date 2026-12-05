@@ -9,6 +9,8 @@
 //   .codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl at its first message.
 // Typed lines: any text = a message; `clear` = Claude Code's /clear; `new` = Codex's /new;
 // `pick <id>` = choosing from the list; `exit N`.
+// A file named `broken` in FAKE_AGENT_HOME: the agent cannot start at all, whatever it is asked
+// (a mistake in its settings, a broken update): it says so and exits with 1.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -161,4 +163,5 @@ process.on('exit', () => {
 });
 for (const sig of ['SIGHUP', 'SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
-start();
+if (fs.existsSync(path.join(home, 'broken'))) fail(`FAKE ${String(kind).toUpperCase()} BROKEN args=${JSON.stringify(args)}`);
+else start();

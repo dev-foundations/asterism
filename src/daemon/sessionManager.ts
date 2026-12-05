@@ -91,7 +91,18 @@ interface Run {
   lastScan?: number;
   /** This launch already fell back to the agent's list once. */
   fellBack?: boolean;
+  /**
+   * The list opened because an exact resume of this conversation ended at once. That means the
+   * conversation is gone, or that the agent cannot start at all (its settings, a broken update):
+   * it is forgotten only once this launch has stayed up, so the next Resume can still try it.
+   */
+  forgetOnceUp?: string;
+  /** A new conversation replaced this one, believed empty: if this launch ends at once too, it comes back. */
+  restoreIfFails?: ConversationState;
 }
+
+/** A launch that followed a failed resume, whose outcome decides what happens to the conversation. */
+const awaitsOutcome = (run: Run) => run.forgetOnceUp !== undefined || run.restoreIfFails !== undefined;
 
 interface Plan {
   args: string[];
@@ -107,7 +118,10 @@ const NAME_MAX = 80;
 const TRACK_EVERY_MS = 3_000;
 /** Folders are listed at most this often per session (Codex conversations, a wrapper's record). */
 const SCAN_EVERY_MS = 10_000;
-/** An exact resume that ends by itself this soon, with an error, could not find its conversation. */
+/**
+ * An exact resume that ends by itself this soon, with an error, could not continue its
+ * conversation: it is gone, or the agent cannot start at all (see Run.forgetOnceUp).
+ */
 const RESUME_FAILS_WITHIN_MS = 15_000;
 /** A Codex conversation gets its id when the program starts, or when Enter is pressed (/new). */
 const CODEX_START_WINDOW_MS = 30_000;
@@ -325,7 +339,11 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   async shutdown(): Promise<void> {
     clearInterval(this.trackTimer);
     const running = [...this.sessions.values()].filter((s) => s.running);
-    for (const s of running) this.trackOne(s, true);
+    const now = Date.now();
+    for (const s of running) {
+      this.trackOne(s, true);
+      this.settleIfUp(s, now);
+    }
     this.persistNow(true);
     await Promise.allSettled(running.map((s) => s.terminate('Ended because the Asterism service stopped')));
     for (const s of this.sessions.values()) s.dispose();
@@ -404,7 +422,12 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   }
 
   private trackAll(): void {
-    for (const s of this.sessions.values()) if (s.running) this.trackOne(s, false);
+    const now = Date.now();
+    for (const s of this.sessions.values()) {
+      if (!s.running) continue;
+      this.trackOne(s, false);
+      this.settleIfUp(s, now);
+    }
   }
 
   /** Learn which conversation a running session shows. `final`: its program is about to stop. */
@@ -518,36 +541,65 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
   private onExited(s: Session): void {
     const run = this.runs.get(s.meta.id);
     this.findCodexConversation(s, true);
-    const failedAtOnce =
-      run?.form === 'exact' && !run.fellBack && s.exitCode !== 0 && /^Exited/.test(s.exitReason ?? '') && Date.now() - run.launchedAt < RESUME_FAILS_WITHIN_MS;
-    if (!failedAtOnce) return;
+    if (!run) return;
+    const endedAtOnce = s.exitCode !== 0 && /^Exited/.test(s.exitReason ?? '') && Date.now() - run.launchedAt < RESUME_FAILS_WITHIN_MS;
+    if (awaitsOutcome(run)) return this.settle(s, run, endedAtOnce);
+    if (run.form !== 'exact' || run.fellBack || !endedAtOnce) return;
     run.fellBack = true;
     void this.fallBack(s, run.maybeEmpty === true).catch((err: unknown) => this.opts.log.warn('could not launch the agent again', { id: s.meta.id, error: String(err) }));
   }
 
   /**
-   * The agent could not continue that conversation. Nobody typed in it: it never had a message,
-   * so start afresh with a new id, quietly. Otherwise it was deleted or moved: forget it, open
-   * the agent's list, and let the UI say why.
+   * The agent could not continue that conversation. Nobody typed in it: it may never have had a
+   * message, so start afresh with a new id, quietly. Otherwise it was deleted or moved, or the
+   * agent cannot start at all: open the agent's list, let the UI say why, and keep the
+   * conversation until the list has stayed up (see Run.forgetOnceUp).
    */
   private async fallBack(s: Session, empty: boolean): Promise<void> {
     const profile = this.opts.agents.get(s.meta.agentId);
     const recipe = this.recipeOf(s.meta);
-    if (!empty) {
-      s.resumeFailedAt = Date.now();
-      this.setConversation(s, { mayHaveContent: true });
-    }
     if (!profile || !recipe || (!empty && !recipe.list.length) || !fs.existsSync(s.meta.cwd)) return;
     const env = { ...(await this.opts.env.get()), ...(profile.env ?? {}) };
     if (this.sessions.get(s.meta.id) !== s || s.running || s.meta.archivedAt !== undefined) return;
+    const previous = s.meta.conversation;
     const args = withoutConversationArgs(recipe, s.meta.args);
     const plan = empty ? this.fresh(recipe, args, 'nothing to continue yet: started again') : undefined;
     const launch = this.opts.agents.launchFor(profile, plan?.args ?? args, env, plan?.conversation ?? recipeArgs(recipe, 'list'));
     this.opts.log.info(empty ? 'nothing to resume; starting afresh' : 'resume failed at once; opening the conversation list', { id: s.meta.id });
     if (plan) s.meta.conversation = plan.state;
+    else s.resumeFailedAt = Date.now();
     s.restart(launch, env, plan?.label ?? `that conversation could not be continued: choose it from ${profile.name}'s list`);
-    this.runs.set(s.meta.id, { form: plan?.form ?? 'list', launchedAt: Date.now(), wrapped: typeof launch.args === 'string', fellBack: true });
+    this.runs.set(s.meta.id, {
+      form: plan?.form ?? 'list',
+      launchedAt: Date.now(),
+      wrapped: typeof launch.args === 'string',
+      fellBack: true,
+      ...(plan ? { restoreIfFails: previous } : { forgetOnceUp: previous?.id }),
+    });
     this.schedulePersist();
+  }
+
+  /**
+   * The launch that followed a failed resume has stayed up, or it ended at once too: then the
+   * agent could not start at all, whatever the conversation, and the conversation stays.
+   */
+  private settle(s: Session, run: Run, endedAtOnce: boolean): void {
+    const { forgetOnceUp, restoreIfFails } = run;
+    run.forgetOnceUp = undefined;
+    run.restoreIfFails = undefined;
+    if (endedAtOnce) {
+      if (restoreIfFails) this.setConversation(s, restoreIfFails);
+      this.opts.log.info('the agent ended at once again; its conversation is kept', { id: s.meta.id });
+      return;
+    }
+    // The agent runs, so that conversation is gone; unless another one was chosen in the list meanwhile.
+    if (forgetOnceUp !== undefined && s.meta.conversation?.id === forgetOnceUp) this.setConversation(s, { mayHaveContent: true });
+  }
+
+  /** A launch after a failed resume that is still running once that would have shown has stayed up. */
+  private settleIfUp(s: Session, now: number): void {
+    const run = this.runs.get(s.meta.id);
+    if (run && awaitsOutcome(run) && now - run.launchedAt >= RESUME_FAILS_WITHIN_MS) this.settle(s, run, false);
   }
 
   // ------------------------------------------------------------------ plumbing

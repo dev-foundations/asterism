@@ -84,9 +84,26 @@ async function say(c: TermClient, l: Launch, text: string): Promise<void> {
   await c.waitFor(`MESSAGE in ${l.conversation}`);
 }
 
-async function resumeMode(d: Daemon, id: string, mode: SessionInfo['resume']): Promise<void> {
-  await eventually(async () => (await getSession(d, id)).resume === mode, 15_000, `resume = ${mode}`);
+async function resumeMode(d: Daemon, id: string, mode: SessionInfo['resume'], timeoutMs = 15_000): Promise<void> {
+  await eventually(async () => (await getSession(d, id)).resume === mode, timeoutMs, `resume = ${mode}`);
 }
+
+/** The fake agents cannot start at all while this lasts (a mistake in their settings, a broken update). */
+async function whileBroken(during: () => Promise<void>): Promise<void> {
+  const flag = path.join(agentHome, 'broken');
+  fs.writeFileSync(flag, '');
+  try {
+    await during();
+  } finally {
+    fs.rmSync(flag, { force: true });
+  }
+}
+
+const stoppedAgain = (d: Daemon, id: string) =>
+  eventually(async () => {
+    const s = await getSession(d, id);
+    return s.status === 'exited' ? s : undefined;
+  }, 15_000, 'the program ended');
 
 describe('resuming Claude Code', () => {
   test('the host says it can resume; an agent session tells what Resume will do, a shell has no Resume', async () => {
@@ -184,7 +201,8 @@ describe('resuming Claude Code', () => {
     await c.waitFor('PICKER');
     const failed = await getSession(ctx.daemon, s.id);
     expect(failed.resumeFailedAt).toBeGreaterThan(0);
-    expect(failed.resume).toBe('list');
+    // Forgotten once the list has stayed up (an agent that cannot start at all ends at once again).
+    await resumeMode(ctx.daemon, s.id, 'list', 25_000);
 
     // Choosing a conversation there is followed too.
     c.type(`pick ${first.conversation}\r`);
@@ -193,6 +211,46 @@ describe('resuming Claude Code', () => {
     await stop(ctx.daemon, s.id);
     await restart(ctx.daemon, s.id, 'resume');
     expect(shape(await launch(c, listed))).toEqual({ conversation: first.conversation, args: ['--resume', first.conversation] });
+    await stop(ctx.daemon, s.id);
+    c.close();
+  });
+
+  test('an agent that cannot start at all keeps its conversation for the next Resume', async () => {
+    const s = await create(ctx.daemon, { agentId: 'claude', cwd: folder() });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    const first = await launch(c);
+    await say(c, first, 'worth keeping');
+    await stop(ctx.daemon, s.id);
+    await whileBroken(async () => {
+      await restart(ctx.daemon, s.id, 'resume');
+      // Continuing it ends at once, and so does the list opened in its place.
+      await c.waitFor('BROKEN args=["--resume"]');
+      expect((await stoppedAgain(ctx.daemon, s.id)).resume).toBe('exact');
+    });
+    // The agent works again: Resume continues that conversation.
+    await restart(ctx.daemon, s.id, 'resume');
+    expect(shape(await launch(c, first))).toEqual({ conversation: first.conversation, args: ['--resume', first.conversation] });
+    await stop(ctx.daemon, s.id);
+    c.close();
+  });
+
+  test('an agent that cannot start at all keeps even a conversation nobody typed in', async () => {
+    const s = await create(ctx.daemon, { agentId: 'claude', cwd: folder() });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    const first = await launch(c);
+    // Remote Control wrote to it, though nothing was typed here.
+    const transcript = path.join(agentHome, '.claude', 'projects', 'fake', `${first.conversation}.jsonl`);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, '{"type":"user","text":"sent from the phone"}\n');
+    await stop(ctx.daemon, s.id);
+    await whileBroken(async () => {
+      await restart(ctx.daemon, s.id, 'resume');
+      // Continuing it ends at once, and so does the new conversation started in its place.
+      await c.waitFor('BROKEN args=["--session-id"');
+      await stoppedAgain(ctx.daemon, s.id);
+    });
+    await restart(ctx.daemon, s.id, 'resume');
+    expect(shape(await launch(c, first))).toEqual({ conversation: first.conversation, args: ['--resume', first.conversation] });
     await stop(ctx.daemon, s.id);
     c.close();
   });
@@ -274,7 +332,8 @@ describe('resuming Codex', () => {
     expect(listed.args).toEqual(['resume']);
     await c.waitFor('PICKER');
     expect((await getSession(ctx.daemon, s.id)).resumeFailedAt).toBeGreaterThan(0);
-    await stop(ctx.daemon, s.id);
+    // The list was up when it was stopped, so the agent runs: that conversation is gone.
+    expect((await stop(ctx.daemon, s.id)).resume).toBe('list');
     c.close();
   });
 

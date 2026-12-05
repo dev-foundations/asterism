@@ -83,7 +83,8 @@ describe.skipIf(!webBuilt || !edge)('Resume in the UI (headless Edge)', () => {
     await page.waitForSelector('.pane .pane-banner button:has-text("Resume")');
     await page.click('.pane .pane-banner button:has-text("Resume")');
     await page.waitForSelector('.toasts >> text=resume-agent: conversation not found', { timeout: 15_000 });
-    await eventually(() => ctx.daemon.sessions.find(agent.id)?.info.resume === 'list', 15_000, 'conversation forgotten');
+    // Forgotten once the list has stayed up for 15 s (seen within 3 s more).
+    await eventually(() => ctx.daemon.sessions.find(agent.id)?.info.resume === 'list', 25_000, 'conversation forgotten');
     expect(errors).toEqual([]);
   });
 });

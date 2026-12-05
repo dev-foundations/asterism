@@ -111,7 +111,8 @@ export interface SessionInfo {
   resume?: ResumeMode;
   /**
    * When Resume last failed: the agent ended at once without that conversation (deleted or
-   * moved), so Asterism forgot it and opened the agent's list instead.
+   * moved), so Asterism opened the agent's list instead. The conversation is forgotten once the
+   * list has stayed up; if that ends at once too, the agent itself could not start, and it is kept.
    */
   resumeFailedAt?: number;
 }
