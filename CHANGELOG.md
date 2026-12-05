@@ -61,6 +61,11 @@
     and Restore leave the keyboard in the terminal.
   - On a Mac or Linux machine, variables whose names differ only in case (`http_proxy`
     and `HTTP_PROXY`) are both kept; one used to replace the other.
+  - On a Mac or Linux machine, sessions get every variable your login shell exports but
+    the markers of a nested Claude Code or Codex session. Settings such as `NPM_TOKEN`,
+    `npm_config_*`, `GIT_EDITOR` or `TERM_PROGRAM` in `~/.zshrc` or `~/.profile` used to
+    be left out, so a project `.npmrc` that reads `${NPM_TOKEN}` worked in Terminal and
+    failed in a session.
   - A viewer that left while its connection was backed up stayed attached to the session
     for 30 more seconds.
   - A token rotation that cannot be saved now changes nothing. It used to leave This

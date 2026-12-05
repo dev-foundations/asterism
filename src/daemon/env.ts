@@ -7,17 +7,27 @@ import type { Logger } from './logger.ts';
 export type Env = Record<string, string>;
 
 /**
- * Fallback only (non-Windows, or when the persisted environment cannot be read):
- * variables that describe the process that started the daemon rather than the user.
- * Inheriting them would make a CLI think it runs nested inside another agent, another
- * terminal or an npm script, or make git non-interactive.
+ * What Claude Code and Codex set for the programs they start: a CLI that finds them thinks
+ * it runs nested inside another agent. Left out of the login shell's exports too, where
+ * only a start-up file could have put them; the rest of what the shell exports is the
+ * user's own setup (NPM_TOKEN, GIT_EDITOR...) and is kept.
  */
-const SCRUB: RegExp[] = [
+const NESTED_AGENT_MARKERS: RegExp[] = [
   /^CLAUDECODE$/i,
   /^CLAUDE_PID$/i,
   /^CLAUDE_CODE_(ENTRYPOINT|SSE_PORT|SESSION_\w+|CHILD_\w+|BRIDGE_\w+|MESSAGING_\w+)$/i,
   /^CODEX_SANDBOX/i,
   /^CODEX_THREAD_ID$/i,
+];
+
+/**
+ * Fallback only (when neither the persisted environment nor the login shell can be read):
+ * variables that describe the process that started the daemon rather than the user.
+ * Inheriting them would make a CLI think it runs nested inside another agent, another
+ * terminal or an npm script, or make git non-interactive.
+ */
+const SCRUB: RegExp[] = [
+  ...NESTED_AGENT_MARKERS,
   /^GIT_(EDITOR|ASKPASS|TERMINAL_PROMPT)$/i,
   /^TERM_PROGRAM(_VERSION)?$/i,
   /^WT_SESSION$/i,
@@ -83,6 +93,10 @@ const WINDOWS_SYSTEM_VARS = new Set(
 
 export function isScrubbed(name: string): boolean {
   return SCRUB.some((r) => r.test(name));
+}
+
+function isNestedAgentMarker(name: string): boolean {
+  return NESTED_AGENT_MARKERS.some((r) => r.test(name));
 }
 
 /**
@@ -189,7 +203,7 @@ export function composeEnv(
     const joined = [machinePath, userPath].filter((p): p is string => !!p && p.length > 0).join(';');
     if (joined) env.set('Path', joined);
   } else if (platform !== 'win32' && shell) {
-    for (const [k, v] of Object.entries(shell.vars)) if (!isScrubbed(k) && !SHELL_STATE.has(k)) env.set(k, v);
+    for (const [k, v] of Object.entries(shell.vars)) if (!isNestedAgentMarker(k) && !SHELL_STATE.has(k)) env.set(k, v);
     // The shell normally exports these; keep the service's own values if it did not. On
     // Linux a new SSH login also gets the user's runtime folder and bus from pam_systemd,
     // which `systemctl --user` and other per-user services need.

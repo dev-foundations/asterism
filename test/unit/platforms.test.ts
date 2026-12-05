@@ -63,6 +63,39 @@ describe('session environment on macOS', () => {
     expect(env.COLORTERM).toBe('truecolor');
   });
 
+  test('what the start-up files export reaches sessions, on a Mac and on Linux, but a nested agent never', () => {
+    // Set on purpose in ~/.zshrc or ~/.profile: a project .npmrc reads ${NPM_TOKEN}, for one.
+    const own = {
+      NPM_TOKEN: 'test-token',
+      NPM_CONFIG_PREFIX: '/opt/npm-global',
+      npm_config_cache: '/opt/npm-cache',
+      GIT_EDITOR: 'nano',
+      GIT_ASKPASS: '/usr/local/bin/askpass',
+      GIT_TERMINAL_PROMPT: '0',
+      VSCODE_PORTABLE: '/opt/vscode-data',
+      TERM_PROGRAM: 'tmux',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+    };
+    const markers = {
+      CLAUDECODE: '1',
+      CLAUDE_PID: '4242',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      CLAUDE_CODE_SSE_PORT: '40000',
+      CODEX_SANDBOX: 'seatbelt',
+      CODEX_SANDBOX_NETWORK_DISABLED: '1',
+      CODEX_THREAD_ID: 'thread',
+    };
+    for (const platform of ['darwin', 'linux'] as const) {
+      const env = composeEnv(service, null, platform, { vars: { PATH: '/usr/bin:/bin', ...own, ...markers, ASTERISM_HOME: '/elsewhere' } });
+      for (const [name, value] of Object.entries(own)) expect(env[name], `${platform}: ${name}`).toBe(value);
+      // Asterism's own variables do not reach a session on any system.
+      for (const name of [...Object.keys(markers), 'ASTERISM_HOME']) expect(env[name], `${platform}: ${name}`).toBeUndefined();
+    }
+    // Without the login shell, what the service itself inherited is still left out.
+    const fallback = composeEnv({ ...service, GIT_EDITOR: 'true', npm_lifecycle_event: 'dev', CLAUDECODE: '1' }, null, 'linux', null, () => false);
+    for (const name of ['GIT_EDITOR', 'npm_lifecycle_event', 'CLAUDECODE']) expect(fallback[name], `fallback: ${name}`).toBeUndefined();
+  });
+
   test('a UTF-8 locale when the shell sets none: the system language, else en_US', () => {
     expect(composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin' }, defaultLang: 'es_ES.UTF-8' }).LANG).toBe('es_ES.UTF-8');
     expect(composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin' } }).LANG).toBe('en_US.UTF-8');

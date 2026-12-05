@@ -191,10 +191,12 @@ Mac like any PC. What differs on a Mac (`env.ts`, `agents.ts`, `macos.ts`, `inst
   (normal priority for the service and the agents it starts; without it launchd
   throttles the job). `asterism start` goes through launchd; `asterism stop` asks the
   service itself to exit.
-- **Environment**: the login shell's exports, as above, with a UTF-8 `LANG` when the shell
-  sets none (from the system language, as Terminal does). If the shell fails or takes more
-  than 10 seconds, the service's own environment plus `~/.local/bin`, Homebrew and
-  `/usr/local/bin`, and the shell is tried again after 10 minutes.
+- **Environment**: the login shell's exports, as above, all of them but the markers of a
+  nested agent (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT` and the like) and `ASTERISM_*`, with
+  a UTF-8 `LANG` when the shell sets none (from the system language, as Terminal does). If
+  the shell fails or takes more than 10 seconds, the service's own environment plus
+  `~/.local/bin`, Homebrew and `/usr/local/bin`, and the shell is tried again after 10
+  minutes.
 - **Built-in agents**: Claude Code, Codex and the user's login shell (`$SHELL -l`), in
   place of PowerShell and Command Prompt.
 - **Tailscale**: the CLI is looked up in the usual places as well as on PATH (launchd's
