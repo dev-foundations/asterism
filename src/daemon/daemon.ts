@@ -374,6 +374,13 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     rejectUpgrade(socket, 404, 'Not found');
   }
 
+  // Hubs and `asterism join` are programs, and send no Origin; a browser sends one with every
+  // POST and every WebSocket. A page open on one of the owner's own devices passes the
+  // identity check (it is that device calling), so without this a page that points a name of
+  // its own at this address could ask for the host token and read the answer.
+  const fromWebPage = (req: IncomingMessage) => req.headers.origin !== undefined;
+  const WEB_PAGE_REFUSED = 'Requests from a web page are not accepted here';
+
   /** The listener other machines reach over Tailscale: host API only, never the UI. */
   async function remoteRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://remote');
@@ -381,6 +388,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if (!identity.ok) {
       log.warn('remote request refused', { from: req.socket.remoteAddress, reason: identity.reason });
       return sendError(res, new HttpError(403, identity.reason ?? 'Forbidden'));
+    }
+    if (fromWebPage(req)) {
+      log.warn('remote request from a web page refused', { from: req.socket.remoteAddress });
+      return sendError(res, new HttpError(403, WEB_PAGE_REFUSED));
     }
     if (url.pathname === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION });
     if (url.pathname === '/access/v1') {
@@ -424,6 +435,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
         if (!identity.ok) {
           log.warn('remote websocket refused', { from: req.socket.remoteAddress, reason: identity.reason });
           return rejectUpgrade(socket, 403, identity.reason ?? 'Forbidden');
+        }
+        if (fromWebPage(req)) {
+          log.warn('remote websocket from a web page refused', { from: req.socket.remoteAddress });
+          return rejectUpgrade(socket, 403, WEB_PAGE_REFUSED);
         }
         const url = new URL(req.url ?? '/', 'http://remote');
         if (!url.pathname.startsWith('/host/v1/')) return rejectUpgrade(socket, 404, 'Not found');

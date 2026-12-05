@@ -23,7 +23,7 @@ uses like a password for that machine.
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
 | Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
-| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1` and `POST /hub/v1/join` (never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`) |
+| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1` and `POST /hub/v1/join` (never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`). A request from a web page (one with an `Origin` header) is refused in every case |
 | Previews | `127.0.0.1:7421` and `[::1]:7421` (`previewPort`, default port + 1) | Files of the folders you preview, read-only, at `http://p<label>.localhost:7421/` | Programs on this computer that know a preview's address, while it is active (see below) |
 
 Nothing listens on the LAN or public interfaces. On Windows the installer's firewall rule
@@ -54,6 +54,13 @@ whether `node` may accept incoming connections). Tailscale ACLs can narrow it fu
     the same Tailscale user as this machine. Tagged devices are refused unless listed.
   - `allowlist`: only the logins in `tailscale.allowedLogins`.
   - `off`: any tailnet device that has the token.
+- **No web pages**: a request with an `Origin` header is refused, whatever its identity or
+  token. Browsers add that header to every POST and every WebSocket; a hub and
+  `asterism join` never send it. A page open in a browser on one of your own devices does
+  pass the identity check (the request really comes from that device), and this is what
+  keeps such a page from asking the machine for its host token. The `Host` header is not
+  checked on this listener: a machine is reached by its name, its tailnet name or its
+  address.
 - **Token**: a random 256-bit `hostToken` per machine, checked in constant time. The
   pairing code carries it. Rotate it with `asterism rotate-token`; every hub then has to pair
   again.

@@ -2,6 +2,10 @@
 
 ## 0.7.0 — unreleased
 
+- **Security: update every machine.** The listener for other machines refuses whatever a
+  web page sends (any request with an `Origin` header; hubs and `asterism join` send none).
+  In 0.3.0 to 0.6.0, a page open in a browser on one of your own Tailscale devices passed
+  the identity check and could have asked a machine for its access token. See SECURITY.md.
 - **See the files your agents make, from the PC you work at.** A path or `file:///` link
   in a session's terminal is clickable: the file opens in a pane beside the terminal, read
   from the machine the session runs on. Pages load the images, videos, scripts and fonts

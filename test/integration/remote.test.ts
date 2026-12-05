@@ -181,14 +181,29 @@ describe('token rotation', () => {
   });
 });
 
+/** A request with the headers as given (fetch would not send a Host or an Origin of the caller's choosing). */
+function rawRequest(port: number, method: string, target: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, method, path: target, headers }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => (text += chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: text }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 /** Sends a raw WebSocket upgrade request and returns the HTTP status code (or what happened instead). */
-function rawUpgrade(port: number, target: string, token?: string): Promise<string> {
+function rawUpgrade(port: number, target: string, token?: string, origin?: string): Promise<string> {
   return new Promise((resolve) => {
     let data = '';
     const sock = connect(port, '127.0.0.1', () => {
       sock.write(
         `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
           (token ? `Authorization: Bearer ${token}\r\n` : '') +
+          (origin ? `Origin: ${origin}\r\n` : '') +
           'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
       );
     });
@@ -372,6 +387,35 @@ describe('adding a machine by name (Tailscale vouches, no code)', () => {
       await hubD.cleanup();
       await open.cleanup();
       await refusing.cleanup();
+    }
+  });
+
+  test('a web page gets nothing from that listener, also on a device Tailscale vouches for', async () => {
+    const machine = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    try {
+      const port = machine.daemon.remoteListenerPort!;
+      const token = machine.daemon.config.hostToken;
+      const page = 'http://pages.example:7420';
+      // What a hub sends carries no Origin, and it is handed the token.
+      const hub = await rawRequest(port, 'POST', '/access/v1');
+      expect(hub.status).toBe(200);
+      expect(hub.body).toContain(token);
+      // A browser adds Origin to every POST: the page's own, or "null" for a page that hides it.
+      // Host is the page's too when its name has been pointed at this address.
+      for (const origin of [page, 'null']) {
+        const asked = await rawRequest(port, 'POST', '/access/v1', { host: 'pages.example:7420', origin });
+        expect(asked.status).toBe(403);
+        expect(asked.body).not.toContain(token);
+      }
+      // The same for a join, for the host API with the right token, and for a WebSocket.
+      const join = await rawRequest(port, 'POST', '/hub/v1/join', { origin: page, 'content-type': 'text/plain' }, JSON.stringify({ port: 1, token }));
+      expect(join.status).toBe(403);
+      expect((await rawRequest(port, 'GET', '/host/v1/info', { authorization: `Bearer ${token}`, origin: page })).status).toBe(403);
+      expect((await rawRequest(port, 'GET', '/host/v1/info', { authorization: `Bearer ${token}` })).status).toBe(200);
+      expect(await rawUpgrade(port, '/host/v1/events', token, page)).toBe('403');
+      expect(await rawUpgrade(port, '/host/v1/events', token)).toBe('101');
+    } finally {
+      await machine.cleanup();
     }
   });
 });
