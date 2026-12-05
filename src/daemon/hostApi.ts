@@ -28,6 +28,7 @@ import type { AgentRegistry } from './agents.ts';
 import type { DaemonConfig } from './config.ts';
 import type { EnvProvider } from './env.ts';
 import { resolveFile, serveFile } from './files.ts';
+import { linuxOsName } from './linux.ts';
 import { HttpError, Router, readJsonBody, rejectUpgrade } from './http.ts';
 import type { Logger } from './logger.ts';
 import type { Session, SessionClient } from './session.ts';
@@ -56,7 +57,7 @@ export function windowsBuild(): number {
 let osNameCache: string | undefined;
 
 /**
- * Friendly OS name ("Windows 11 Pro", "macOS 26.1"). ProductName still says "Windows 10"
+ * Friendly OS name ("Windows 11 Pro", "macOS 26.1", "Ubuntu 24.04.1 LTS"). ProductName still says "Windows 10"
  * on 11, so fix it by build.
  */
 export function osName(): Promise<string> {
@@ -70,6 +71,7 @@ export function osName(): Promise<string> {
       });
     });
   }
+  if (process.platform === 'linux') return Promise.resolve((osNameCache = linuxOsName()));
   if (process.platform !== 'win32') return Promise.resolve((osNameCache = `${os.type()} ${os.release()}`));
   return new Promise((resolve) => {
     execFile(

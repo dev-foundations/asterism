@@ -30,7 +30,10 @@ Nothing listens on the LAN or public interfaces. On Windows the installer's fire
 admits the port only from `100.64.0.0/10`, and only for the bundled `node.exe`. On a Mac
 `install.sh` adds no firewall rule: the remote listener is bound to the Tailscale address
 alone, and every caller is checked as below (if the macOS firewall is on, it asks once
-whether `node` may accept incoming connections). Tailscale ACLs can narrow it further.
+whether `node` may accept incoming connections). On Linux `install.sh` adds no firewall
+rule either, for the same reason; with `ufw` on, it prints the rule that admits your
+Tailscale devices (`ufw allow in on tailscale0 to any port 7420 proto tcp`). Tailscale ACLs
+can narrow it further.
 
 ## Controls
 
@@ -38,7 +41,9 @@ whether `node` may accept incoming connections). Tailscale ACLs can narrow it fu
 - A random 256-bit `uiToken` (in `config.json`) is exchanged once at
   `/auth/login?token=…` for an `HttpOnly; SameSite=Strict` cookie. The desktop app and
   `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`
-  (on a Mac, the data folder is created readable by you only, and its JSON files too).
+  (on a Mac or Linux, the data folder is created readable by you only, and its JSON files
+  too). On a shared Linux server, other users can connect to `127.0.0.1:7420` like any
+  local port, but without the tokens they get nothing.
 - Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, which defeats
   DNS-rebinding pages.
 - WebSocket upgrades and state-changing requests must come from the UI's own origin.
@@ -78,6 +83,11 @@ whether `node` may accept incoming connections). Tailscale ACLs can narrow it fu
 - Runs as the signed-in user with a standard (non-elevated) token; there is no SYSTEM
   service. On a Mac it is a LaunchAgent in your login session, and `install.sh` never asks
   for an administrator password.
+- On Linux it is a systemd user service of the user who installed it: no system-wide unit,
+  no root. Lingering keeps it running with nobody logged in; turning lingering on can need
+  root once (`loginctl enable-linger <user>`), and the installer prints that command
+  rather than asking for a password. `install.sh` refuses to run under `sudo`. Installing
+  as root works, but then every agent runs as root; the installer warns.
 - Each session gets a fresh-terminal environment and never inherits variables from the
   process that started the service.
 - The folder browser lists folder names only, and only for authenticated callers, who
@@ -138,8 +148,10 @@ learns that conversation's id, and only that:
 
 ## Files
 
-`%LOCALAPPDATA%\Asterism\` on Windows, `~/Library/Application Support/Asterism/` on a Mac
-(readable only by you, and on Windows by administrators):
+`%LOCALAPPDATA%\Asterism\` on Windows, `~/Library/Application Support/Asterism/` on a Mac,
+`~/.local/share/asterism/` on Linux (readable only by you, and on Windows by
+administrators). On Linux, what the service prints to stderr goes to your journal
+(`journalctl --user -u asterism`).
 
 | File | Contains |
 |---|---|

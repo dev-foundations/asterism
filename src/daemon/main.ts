@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Asterism command line.
-//   asterism serve         run the daemon in the foreground (what the logon task runs)
+//   asterism serve         run the daemon in the foreground (what the sign-in task or service runs)
 //   asterism start         start the daemon in the background if it is not running
 //   asterism stop          stop the daemon (ends every session on this machine)
 //   asterism status        show daemon, Tailscale and session status
@@ -18,6 +18,7 @@ import type { HubState, LocalMachineDetails } from '../shared/protocol.ts';
 import { defaultDataDir, loadConfig } from './config.ts';
 import { APP_VERSION, AlreadyRunningError, startDaemon } from './daemon.ts';
 import { requestJoin } from './join.ts';
+import { startWithSystemd } from './linux.ts';
 import { startWithLaunchd } from './macos.ts';
 
 const entry = fileURLToPath(import.meta.url);
@@ -60,19 +61,35 @@ async function api<T>(method: string, pathname: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-function openInBrowser(url: string): void {
+function onPath(command: string): boolean {
+  return (process.env.PATH ?? '').split(':').some((d) => {
+    try {
+      fs.accessSync(path.join(d, command), fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** false: there is no browser to open here (a Linux server without a desktop). */
+function openInBrowser(url: string): boolean {
   if (process.platform === 'win32') {
     spawn(`${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\rundll32.exe`, ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-  } else {
-    spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
+    return true;
   }
+  if (process.platform !== 'darwin' && ((!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) || !onPath('xdg-open'))) return false;
+  const child = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+  return true;
 }
 
 async function ensureRunning(): Promise<void> {
   const { base, dir } = local();
   if (await healthy(base)) return;
-  // macOS: hand it to launchd when install.sh set up the LaunchAgent.
-  if (!startWithLaunchd()) {
+  // Hand it to launchd (macOS) or systemd (Linux) when install.sh set the service up.
+  if (!startWithLaunchd() && !startWithSystemd()) {
     const child = spawn(process.execPath, [...process.execArgv, entry, 'serve'], {
       detached: true,
       stdio: 'ignore',
@@ -146,7 +163,11 @@ async function main(): Promise<void> {
     case 'open': {
       await ensureRunning();
       const { config, base } = local();
-      openInBrowser(`${base}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=%2F`);
+      if (!openInBrowser(`${base}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=%2F`)) {
+        out('There is no browser on this machine. Use Asterism from the computer you work at:');
+        out('Machines > Add machine there, then this machine (its Tailscale name).');
+        out('For a browser on this machine, `asterism url` prints the sign-in link.');
+      }
       return;
     }
     case 'url': {

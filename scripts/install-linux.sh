@@ -1,0 +1,358 @@
+#!/bin/bash
+# Installs Asterism on this Linux machine for the user running it.
+#
+#   bash install.sh [--force] [--port N] [--local-only] [--no-autostart] [--hub <pc>]
+#
+#   --force         update without asking, even if Asterism is running (its sessions end)
+#   --port N        use another port than 7420
+#   --local-only    never accept connections from other machines (no Tailscale listener)
+#   --no-autostart  no systemd service: start Asterism yourself with `asterism start`
+#   --hub <pc>      also ask that PC (its Tailscale name) to manage this machine
+#
+# What it does:
+#   - copies the app to ~/.local/lib/asterism and unpacks the bundled Node.js runtime there;
+#   - keeps settings, tokens and logs in ~/.local/share/asterism (readable only by you);
+#   - adds a systemd user service, asterism.service, that starts Asterism at boot and again
+#     if it crashes, as your user, so each CLI sees what it sees in a new SSH login: your
+#     PATH, your logins, your config;
+#   - turns on lingering for your user, so the service runs while nobody is logged in;
+#   - links the `asterism` command into ~/.local/bin;
+#   - starts the service and prints the name to add on the PC you work from.
+# Run it as the user whose CLIs and logins the agents should use (root works too), never
+# with sudo.
+set -euo pipefail
+
+UNIT="asterism.service" # also in src/daemon/linux.ts
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+APP_HOME="$HOME/.local/lib/asterism"
+BIN_DIR="$HOME/.local/bin"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/asterism"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+MIN_GLIBC="2.28" # the bundled Node.js and terminal library need it
+
+step() { printf '\033[36m==> %s\033[0m\n' "$1"; }
+info() { printf '    %s\n' "$1"; }
+warn() { printf '\033[33m    %s\033[0m\n' "$1"; }
+die() {
+  printf '\033[31minstall.sh: %s\033[0m\n' "$1" >&2
+  exit 1
+}
+
+FORCE=0
+PORT=""
+LOCAL_ONLY=0
+AUTOSTART=1
+HUB=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --force) FORCE=1 ;;
+    --port)
+      PORT="${2:-}"
+      shift
+      ;;
+    --local-only) LOCAL_ONLY=1 ;;
+    --no-autostart) AUTOSTART=0 ;;
+    --hub)
+      HUB="${2:-}"
+      shift
+      ;;
+    -h | --help)
+      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *) die "unknown option: $1 (see --help)" ;;
+  esac
+  shift
+done
+if [ -n "$PORT" ]; then
+  case "$PORT" in *[!0-9]* | "") die "--port needs a number" ;; esac
+  [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65534 ] || die "--port must be between 1024 and 65534 (the next port is used for previews)"
+fi
+[ -n "$HUB" ] && [ "$LOCAL_ONLY" -eq 1 ] && die "--hub needs remote access over Tailscale; it cannot be combined with --local-only"
+
+# ------------------------------------------------------------------ checks
+[ "$(uname -s)" = "Linux" ] || die "this package is for Linux"
+[ -f "$HERE/PLATFORM" ] && [ -d "$HERE/app" ] || die "run the install.sh inside the extracted release folder"
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+  die "run it without sudo, as the user whose CLIs and logins the agents should use (it installs for that user only)"
+fi
+WANT="$(sed 's/^linux-//' "$HERE/PLATFORM" | tr -d '[:space:]')"
+case "$(uname -m)" in
+  x86_64 | amd64) HAVE=x64 ;;
+  aarch64 | arm64) HAVE=arm64 ;;
+  *) HAVE="$(uname -m)" ;;
+esac
+[ "$HAVE" = "$WANT" ] || die "this package is for $WANT machines, but this one is $HAVE (download the linux-$HAVE package)"
+GLIBC="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+[ -n "$GLIBC" ] || die "Asterism needs a Linux with glibc (Ubuntu, Debian, Fedora, RHEL and the like); musl-based systems such as Alpine are not supported"
+if [ "$(printf '%s\n%s\n' "$MIN_GLIBC" "$GLIBC" | sort -V | head -n 1)" != "$MIN_GLIBC" ]; then
+  die "Asterism needs glibc $MIN_GLIBC or later (this system has $GLIBC)"
+fi
+case "$HERE/" in "$APP_HOME/"*) die "run the install.sh of the extracted release, not the installed copy" ;; esac
+VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$HERE/app/package.json" | head -n 1)"
+# shellcheck source=/dev/null
+OS_NAME="$(if [ -r /etc/os-release ]; then . /etc/os-release; fi; printf '%s' "${PRETTY_NAME:-${NAME:-}}")"
+[ -n "$OS_NAME" ] || OS_NAME="$(uname -sr)"
+
+# systemctl --user reaches the user's service manager through its runtime folder; a shell
+# opened with `su -` has no XDG_RUNTIME_DIR, but the folder exists while the manager runs.
+RUNTIME_DIR="/run/user/$(id -u)"
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "$RUNTIME_DIR" ]; then export XDG_RUNTIME_DIR="$RUNTIME_DIR"; fi
+user_systemd() { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl --user show-environment >/dev/null 2>&1; }
+if [ "$AUTOSTART" -eq 1 ] && ! { command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; }; then
+  die "this system does not run systemd, which keeps Asterism running. Install with --no-autostart and start it yourself (asterism start)"
+fi
+
+# GET a local URL with whatever is there: curl, wget, or bash's own /dev/tcp.
+http_get() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS -m 2 "$1" 2>/dev/null
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 2 -O - "$1" 2>/dev/null
+  else
+    local rest="${1#http://}" host port path
+    host="${rest%%:*}"
+    rest="${rest#*:}"
+    port="${rest%%/*}"
+    path="/${rest#*/}"
+    timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "GET %s HTTP/1.0\r\nHost: %s:%s\r\n\r\n" "$2" "$0" "$1" >&3 && cat <&3' "$host" "$port" "$path" 2>/dev/null | sed '1,/^\r*$/d'
+  fi
+}
+health() { http_get "http://127.0.0.1:$1/healthz" | grep '"app":"asterism"'; }
+healthy() { health "$1" >/dev/null; }
+# Is what answers on this port an Asterism process of this user, on this machine?
+ours() {
+  local pid
+  pid="$(health "$1" | sed -n 's/.*"pid":\([0-9]*\).*/\1/p')"
+  [ -n "$pid" ] && [ -O "/proc/$pid" ]
+}
+config_value() { # config_value <key> <default>: a top-level number or boolean in config.json
+  local v
+  v="$(sed -n "s/^  \"$1\": *\([0-9a-z]*\).*/\1/p" "$DATA_DIR/config.json" 2>/dev/null | head -n 1)"
+  printf '%s' "${v:-$2}"
+}
+
+# ------------------------------------------------------------------ stop a running copy
+CURRENT_PORT="$(config_value port 7420)"
+if healthy "$CURRENT_PORT" && ours "$CURRENT_PORT"; then
+  if [ "$FORCE" -ne 1 ]; then
+    if [ -t 0 ]; then
+      read -r -p "Asterism is running. Updating restarts it and ends the sessions running on this machine. Continue? [y/N] " answer
+      case "$answer" in y | Y | yes | s | S | si) ;; *) die "cancelled; nothing was changed" ;; esac
+    else
+      die "Asterism is running. Run again with --force to update it (the sessions running on this machine end)."
+    fi
+  fi
+  step "Stopping the running service"
+fi
+if user_systemd; then systemctl --user stop "$UNIT" 2>/dev/null || true; fi
+if healthy "$CURRENT_PORT" && ours "$CURRENT_PORT"; then
+  # A copy started without systemd (asterism start, asterism serve).
+  if [ -x "$APP_HOME/asterism" ]; then "$APP_HOME/asterism" stop >/dev/null 2>&1 || true; fi
+  for _ in $(seq 1 40); do healthy "$CURRENT_PORT" || break; sleep 0.25; done
+  if healthy "$CURRENT_PORT"; then die "another Asterism, not installed in $APP_HOME, is using port $CURRENT_PORT. Stop it and try again; nothing was changed."; fi
+fi
+NEW_PORT="${PORT:-$CURRENT_PORT}"
+if healthy "$NEW_PORT"; then
+  die "port $NEW_PORT is used by another Asterism (another user's, or the host's under WSL). Choose another with --port; nothing was changed."
+fi
+
+# ------------------------------------------------------------------ files
+step "Installing Asterism $VERSION into $APP_HOME"
+NODE_TGZS=("$HERE"/runtime/node-v*-linux-*.tar.gz)
+NODE_TGZ="${NODE_TGZS[0]}"
+[ -f "$NODE_TGZ" ] || die "the bundled Node.js runtime is missing from $HERE/runtime"
+(cd "$HERE/runtime" && sha256sum -c SHA256SUMS >/dev/null 2>&1) || die "the bundled Node.js runtime is damaged (checksum mismatch)"
+mkdir -p "$(dirname "$APP_HOME")"
+NEW="$APP_HOME.new.$$"
+rm -rf "$NEW"
+mkdir -p "$NEW/runtime"
+cp -R "$HERE/app" "$NEW/app"
+tar -xzf "$NODE_TGZ" -C "$NEW/runtime" --strip-components 1 --no-same-owner
+# Only the node binary is needed, not npm and the headers.
+rm -rf "$NEW/runtime/include" "$NEW/runtime/lib" "$NEW/runtime/share" "$NEW/runtime/bin/npm" "$NEW/runtime/bin/npx" "$NEW/runtime/bin/corepack"
+cp "$HERE/uninstall.sh" "$NEW/uninstall.sh"
+cat >"$NEW/asterism" <<EOF
+#!/bin/sh
+exec "$APP_HOME/runtime/bin/node" "$APP_HOME/app/dist/daemon/main.js" "\$@"
+EOF
+# Permissions do not survive every way of copying the release.
+chmod 755 "$NEW/asterism" "$NEW/uninstall.sh" "$NEW/runtime/bin/node"
+if [ -d "$APP_HOME" ]; then mv "$APP_HOME" "$APP_HOME.old.$$"; fi
+mv "$NEW" "$APP_HOME"
+rm -rf "$APP_HOME.old.$$"
+NODE="$APP_HOME/runtime/bin/node"
+MAIN="$APP_HOME/app/dist/daemon/main.js"
+"$NODE" "$MAIN" version >/dev/null || die "the installed copy does not run (see the error above)"
+# The terminal library is the one native part: make sure it loads here before going on.
+(cd "$APP_HOME/app" && "$NODE" -e 'require("node-pty")') || die "the terminal library (node-pty) does not load on this system (see the error above)"
+
+mkdir -p "$BIN_DIR"
+ln -sf "$APP_HOME/asterism" "$BIN_DIR/asterism"
+
+# ------------------------------------------------------------------ configuration
+step "Configuring"
+mkdir -p "$DATA_DIR/logs"
+chmod 700 "$DATA_DIR"
+# The service creates config.json with fresh tokens; then the options are applied.
+ASTERISM_HOME="$DATA_DIR" "$NODE" "$MAIN" url >/dev/null
+if [ -n "$PORT" ] || [ "$LOCAL_ONLY" -eq 1 ]; then
+  "$NODE" -e '
+    const fs = require("fs");
+    const [file, port, localOnly] = process.argv.slice(1);
+    const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (port) cfg.port = Number(port);
+    if (localOnly === "1") cfg.bindTailscale = false;
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+  ' "$DATA_DIR/config.json" "$PORT" "$LOCAL_ONLY"
+fi
+PORT="$(config_value port 7420)"
+REMOTE="$(config_value bindTailscale true)"
+info "Data and logs: $DATA_DIR"
+info "Port: $PORT; remote access over Tailscale: $([ "$REMOTE" = true ] && echo on || echo off)"
+
+# ------------------------------------------------------------------ start
+LINGER_OK=1
+if [ "$AUTOSTART" -eq 1 ]; then
+  step "Starting Asterism now and at every boot (systemd user service $UNIT)"
+  # Lingering starts this user's service manager at boot and keeps it running after the
+  # last login ends; without it the service and every agent stop when you log out.
+  if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != yes ]; then
+    # Allowed for your own user on most systems. Where polkit wants a password, fail at once
+    # (the warning below gives the root command) instead of waiting at a hidden prompt.
+    loginctl --no-ask-password enable-linger "$(id -un)" >/dev/null 2>&1 || true
+  fi
+  if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != yes ]; then
+    LINGER_OK=0
+  fi
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    # Lingering has just started the manager: its runtime folder appears in a moment.
+    for _ in $(seq 1 20); do [ -S "$RUNTIME_DIR/bus" ] && break; sleep 0.25; done
+    if [ -d "$RUNTIME_DIR" ]; then export XDG_RUNTIME_DIR="$RUNTIME_DIR"; fi
+  fi
+  if ! user_systemd; then
+    if [ "$LINGER_OK" -eq 0 ]; then
+      die "systemd cannot run services for $(id -un) yet. As root, run:  loginctl enable-linger $(id -un)   then run this installer again."
+    fi
+    die "cannot reach the systemd user service manager for $(id -un) (log in again over SSH and run this installer again, or use --no-autostart)"
+  fi
+  unit_value() { printf '%s' "$1" | sed -e 's/%/%%/g' -e 's/\\/\\\\/g' -e 's/"/\\"/g'; } # inside "..."
+  unit_path() { printf '%s' "$1" | sed -e 's/%/%%/g'; }
+  mkdir -p "$UNIT_DIR"
+  cat >"$UNIT_DIR/$UNIT" <<EOF
+[Unit]
+Description=Asterism: interactive Claude Code and Codex sessions, managed from your other machines
+Documentation=https://github.com/dev-foundations/asterism
+
+[Service]
+Type=simple
+ExecStart="$(unit_value "$NODE")" "$(unit_value "$MAIN")" serve
+WorkingDirectory=$(unit_path "$DATA_DIR")
+Environment="ASTERISM_HOME=$(unit_value "$DATA_DIR")"
+# Restart after a crash; "asterism stop" ends it with success and it stays stopped.
+Restart=on-failure
+RestartSec=3
+# Only the service gets the stop signal, so it ends its sessions in order and keeps what
+# Resume needs; anything still running afterwards is killed.
+KillMode=mixed
+TimeoutStopSec=30
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable "$UNIT" >/dev/null 2>&1 || die "systemctl could not enable $UNIT_DIR/$UNIT"
+  systemctl --user restart "$UNIT" || die "systemctl could not start $UNIT (see: journalctl --user -u $UNIT)"
+else
+  step "Starting Asterism now (no service: --no-autostart)"
+  if [ -f "$UNIT_DIR/$UNIT" ]; then
+    if user_systemd; then
+      systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+    fi
+    rm -f "$UNIT_DIR/$UNIT"
+    if user_systemd; then systemctl --user daemon-reload || true; fi
+  fi
+  "$APP_HOME/asterism" start >/dev/null
+fi
+for _ in $(seq 1 60); do healthy "$PORT" && break; sleep 0.5; done
+healthy "$PORT" || die "the service did not start; see $DATA_DIR/logs/daemon.log and: journalctl --user -u $UNIT"
+RUNNING="$(health "$PORT" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' || true)"
+[ "$RUNNING" = "$VERSION" ] || die "port $PORT answers as Asterism $RUNNING, not $VERSION"
+
+# ------------------------------------------------------------------ summary
+echo
+printf '\033[32mAsterism %s is installed and running on %s.\033[0m\n' "$VERSION" "$OS_NAME"
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    # Ubuntu's and Debian's ~/.profile add ~/.local/bin at login once it exists, so a new
+    # login is all it takes there. Ask the login shell instead of guessing from its files.
+    # shellcheck disable=SC2016
+    LOGIN_PATH="$(timeout 5 "${SHELL:-/bin/sh}" -l -c 'printf "%s" "$PATH"' </dev/null 2>/dev/null || true)"
+    case ":$LOGIN_PATH:" in
+      *":$BIN_DIR:"*) echo "  (The asterism command works from your next login; until then run $BIN_DIR/asterism.)" ;;
+      *) echo "  ($BIN_DIR is not on this shell's PATH: run $BIN_DIR/asterism, or add the folder to PATH in ~/.profile.)" ;;
+    esac ;;
+esac
+if [ "$AUTOSTART" -eq 1 ] && [ "$LINGER_OK" -eq 0 ]; then
+  echo
+  warn "Lingering is off for $(id -un), so Asterism and its sessions stop when you log out."
+  warn "To keep it running with nobody logged in, run as root:  loginctl enable-linger $(id -un)"
+fi
+if [ "$(id -u)" -eq 0 ]; then
+  echo
+  warn "Asterism runs as root here, and so does every agent it starts: they can change anything"
+  warn "on this machine. A regular user is safer (Claude Code also refuses to skip its"
+  warn "permission prompts as root)."
+fi
+if [ -r /etc/ufw/ufw.conf ] && grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf && [ "$REMOTE" = true ]; then
+  echo
+  warn "The ufw firewall is on: let Tailscale peers reach Asterism with"
+  warn "  sudo ufw allow in on tailscale0 to any port $PORT proto tcp"
+fi
+
+TS_JSON=""
+if [ "$REMOTE" = true ]; then
+  for cli in "$(command -v tailscale 2>/dev/null || true)" /usr/bin/tailscale /usr/local/bin/tailscale; do
+    [ -n "$cli" ] && [ -x "$cli" ] || continue
+    TS_JSON="$("$cli" status --json 2>/dev/null || true)"
+    [ -n "$TS_JSON" ] && break
+  done
+fi
+ts_self() { # ts_self name|tagged
+  printf '%s' "$TS_JSON" | "$NODE" -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try {
+        const self = JSON.parse(s).Self || {};
+        process.stdout.write(process.argv[1] === "tagged" ? ((self.Tags || []).length ? "yes" : "") : (self.DNSName || "").split(".")[0]);
+      } catch {}
+    });' "$1" 2>/dev/null || true
+}
+TS_NAME="$(ts_self name)"
+TAGGED="$(ts_self tagged)"
+if [ "$TAGGED" = yes ]; then
+  echo
+  warn "This machine is a tagged Tailscale device, so it has no Tailscale user to compare callers"
+  warn "with. To manage it from your PC, list your Tailscale login in \"allowedLogins\" under"
+  warn "\"tailscale\" in $DATA_DIR/config.json, then: asterism stop; asterism start"
+fi
+if [ -n "$HUB" ]; then
+  echo
+  step "Asking $HUB to manage this machine"
+  if "$APP_HOME/asterism" join "$HUB"; then
+    printf '\033[32m  Done: open Asterism on %s and this machine is in its list.\033[0m\n' "$HUB"
+  else
+    echo "  Not joined yet. Fix the reason above, then run:  asterism join $HUB"
+  fi
+elif [ "$REMOTE" = true ]; then
+  echo
+  if [ -n "$TS_NAME" ]; then
+    printf "\033[33mTo use this machine from your PC: open Asterism there, Machines > Add machine, and add '%s'.\033[0m\n" "$TS_NAME"
+  else
+    printf '\033[33mTailscale is not running here: install it and sign in (tailscale up), then add this machine from Machines > Add machine on the PC you work from.\033[0m\n'
+  fi
+else
+  echo "  Remote access is off (--local-only): open it on this machine with  asterism open"
+fi

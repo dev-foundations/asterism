@@ -1,6 +1,6 @@
 # Installing Asterism
 
-Every Windows PC and Mac that should run agents gets the same installation. The PC you
+Every Windows PC, Mac and Linux machine that should run agents gets the same installation. The PC you
 sit at also shows the UI and manages the others. Remote machines are reached only
 through your Tailscale network.
 
@@ -10,10 +10,11 @@ through your Tailscale network.
 |---|---|
 | Windows | 64-bit, with ConPTY: Windows 10 version 1809 or later, Windows 11, Windows Server 2019 or later. **Tested on Windows 11 Pro build 26200 only.** Status signals (bell, notifications, titles) depend on the console host passing them through, which recent builds do |
 | macOS | macOS 13.5 or later on Apple Silicon (M1 or later). **Tested on macOS 26.7 only.** No administrator rights needed. See [section 4](#4-install-on-a-mac) |
+| Linux | x64 or ARM64, with systemd and glibc 2.28 or later: Ubuntu 22.04 or later, Debian 12 or later and the like (not Alpine). **Tested with systemd on Ubuntu 24.04 (x64, under WSL); installed and run in containers of Ubuntu 22.04 to 26.04, Debian 12 and 13, Fedora and AlmaLinux 8, and on ARM64 under emulation. Not yet on a real server.** No administrator rights needed, except possibly once to let the service run while you are logged out. See [section 5](#5-install-on-a-linux-server) |
 | Tailscale | Installed and signed in on every machine that should be managed remotely, with the same Tailscale account by default |
 | Agents | Claude Code and/or Codex CLI installed and signed in as usual (`claude`, `codex` on PATH). Asterism uses your existing installation and login |
 | Desktop app (optional, Windows) | .NET 10 Desktop Runtime: `winget install Microsoft.DotNet.DesktopRuntime.10`, and the Microsoft Edge WebView2 Runtime (built into Windows 11). Without them, use the browser UI |
-| Building a release | Node.js 22.18+, npm and PowerShell 7 (`npm run package` runs `pwsh`). The .NET 10 SDK for the desktop app. `npm run package:mac` needs only Node.js and npm, on Windows or macOS |
+| Building a release | Node.js 22.18+, npm and PowerShell 7 (`npm run package` runs `pwsh`). The .NET 10 SDK for the desktop app. `npm run package:mac` needs only Node.js and npm, on Windows or macOS. `npm run package:linux` also needs Docker: it compiles the terminal library in a container (ARM64 under emulation) |
 
 Each release bundles its own copy of the official Node.js runtime, checksum-verified
 when the release is built, so the machines you install on need no Node.js.
@@ -150,10 +151,90 @@ On a Mac the UI opens in the browser: `asterism open`. There is no desktop windo
   agent cannot read that folder; projects elsewhere (for example `~/Projects`) are not
   affected.
 
+## 5. Install on a Linux server
+
+For an always-on machine such as a cloud server: x64 or ARM64 (for example Hetzner's
+x86 and Arm plans), with systemd and glibc 2.28 or later. Ubuntu 24.04 LTS is the system
+it was tested on; Ubuntu 22.04 or later, Debian 12 or later and other systemd
+distributions install the same way. Alpine (musl) is not supported.
+
+1. Connect to the server with SSH. Asterism and every agent it starts run as the user you
+   install it as. A regular user is safer than root: create one with `adduser`, give it
+   your SSH key, and log in as that user (not with `su`).
+2. Install Tailscale and sign it in **as yourself**; `tailscale up` prints a link to open:
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up
+   ```
+   A server enrolled with a tagged auth key belongs to the tag, not to you: see
+   [Tagged servers](#tagged-servers).
+3. Install Claude Code and/or Codex as that user and sign in once (`claude`, `codex`), or
+   do it later from a session in Asterism: the sign-in link opens on the PC you work from.
+4. Download and install the release (`linux-arm64` on Arm servers):
+   ```bash
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.0/Asterism-0.8.0-linux-x64.tar.gz
+   tar -xzf Asterism-0.8.0-linux-x64.tar.gz
+   bash Asterism-0.8.0-linux-x64/install.sh
+   ```
+   Without `sudo`: the installer refuses it. At the end it prints the name to use on the PC
+   you work from.
+5. On the PC you work from: **Machines → Add machine**, as for a Windows PC.
+
+What the installer does:
+
+- copies the app to `~/.local/lib/asterism`, with its own Node.js runtime unpacked from
+  the official release it carries (checksum-verified), and checks that the terminal
+  library loads on this system;
+- keeps settings, tokens and logs in `~/.local/share/asterism` (readable only by you);
+- adds a systemd user service, `~/.config/systemd/user/asterism.service`, that starts
+  Asterism at boot and again if it crashes. It runs as you, so each CLI gets what a new SSH
+  login gets: the PATH and settings of your login shell (`~/.profile`, `~/.bashrc`), your
+  logins and your config;
+- turns on *lingering* for your user (`loginctl enable-linger`), which starts your
+  services at boot and keeps them running after you log out. Where the system does not let
+  a user do that, it prints the one command to run as root;
+- links the `asterism` command into `~/.local/bin`;
+- adds no firewall rule: the service listens for other machines only on the server's
+  Tailscale address and checks every caller (see SECURITY.md). If `ufw` is on, it prints
+  the rule that lets your Tailscale devices in.
+
+Options: `--port N`, `--local-only`, `--no-autostart` (no service, for systems without
+systemd: start it with `asterism start`), `--hub <pc>`, `--force` (do not ask before
+stopping a running service during an update).
+
+Installing as root works too, and the installer says what it means: every agent runs as
+root (Claude Code then also refuses to skip its permission prompts).
+
+A server has no browser: use Asterism from the PC you work at.
+
+### Keep the server available
+
+- Lingering keeps the service running with nobody logged in and starts it at boot. After a
+  reboot the server shows **Online** again once Tailscale is up (Asterism tries the
+  Tailscale address every 15 seconds).
+- `systemctl --user status asterism` and `journalctl --user -u asterism` show the service.
+- Sessions end when the service stops (`asterism stop`, an update, a reboot); **Resume**
+  continues each Claude Code or Codex conversation.
+
+### Tagged servers
+
+A server enrolled with a tagged auth key (`--advertise-tags`) belongs to the tag, so the
+default identity check (same Tailscale user) has nothing to compare callers with, and
+adding it fails with *This machine is a tagged Tailscale device*. On the server, list the
+logins that may manage it under `tailscale` in `~/.local/share/asterism/config.json`, then
+`asterism stop` and `asterism start`:
+
+```json
+"tailscale": { "identityCheck": "same-user", "allowedLogins": ["you@example.com"] }
+```
+
+Then add it from **Add machine**. `--hub` and `asterism join` do not work from a tagged
+server: the PC you work from refuses tagged callers.
+
 ## Using it
 
 - **New session** (`+` in the tab bar or the sessions panel): pick the agent (Claude
-  Code, Codex CLI, PowerShell, Command Prompt or your login shell on a Mac, or your own), the project and the folder
+  Code, Codex CLI, PowerShell, Command Prompt or your login shell on a Mac or Linux, or your own), the project and the folder
   (Browse lists the remote machine's folders); the machine too when you have more than
   one. The project list offers your existing projects: choosing one fills in its latest
   folder on that machine, and a folder already used by a project selects that project.
@@ -239,6 +320,11 @@ On a Mac, download the new release and run its `install.sh` the same way. It ask
 stopping the running service (`--force` does not ask); the sessions on that Mac end and
 show as stopped. Settings, tokens and machines are kept.
 
+On a Linux server, the same: download the new release and run its `install.sh`. It asks
+before stopping the running service; with nobody to answer (a script, no terminal) it
+stops only with `--force`. The sessions on that server end and show as stopped.
+Settings, tokens and machines are kept.
+
 ## Uninstall
 
 ```powershell
@@ -253,6 +339,16 @@ bash ~/.local/share/asterism/uninstall.sh
 # add --remove-data to also delete settings, tokens, the machine list and logs
 ```
 
+On a Linux server:
+
+```bash
+bash ~/.local/lib/asterism/uninstall.sh
+# add --remove-data to also delete settings, tokens, the machine list and logs
+```
+
+Lingering stays as it is, since other services of yours may need it; `loginctl
+disable-linger "$USER"` turns it off.
+
 ## Command line
 
 ```
@@ -262,7 +358,7 @@ asterism status         service, Tailscale and session status
 asterism pair           print this PC's pairing code
 asterism rotate-token   invalidate the pairing code (managing PCs must pair again)
 asterism start | stop   start the service / stop it (ends this PC's sessions)
-asterism serve          run the service in the foreground (what the sign-in task runs)
+asterism serve          run the service in the foreground (what the sign-in task or service runs)
 asterism version        print the installed version
 ```
 
@@ -270,13 +366,18 @@ On a Mac, `asterism start` and `stop` go through launchd, so the LaunchAgent kee
 managing the service; a service you stopped stays stopped until `asterism start` or the
 next login.
 
+On Linux, `asterism start` starts the systemd service when it is installed, and `asterism
+stop` ends it cleanly, so systemd does not start it again; it stays stopped until `asterism
+start` or the next boot. `systemctl --user start|stop|status asterism` work too. On a
+server without a desktop, `asterism open` says to use the PC you work from instead.
+
 ## Troubleshooting
 
 | Symptom | What to check |
 |---|---|
 | Machine shows **Offline** | Is the remote PC on and signed in? `tailscale status` on both. Is the service running there (`asterism status`)? Does the firewall rule exist (`Get-NetFirewallRule -DisplayName 'Asterism (Tailscale only)'`)? If the administrator prompt was declined during install, re-run `install.ps1 -Force` from the extracted release folder and approve it. That also removes *block* rules Windows adds when someone clicks Cancel on a firewall alert for "Node.js JavaScript Runtime"; those would otherwise override the allow rule |
 | Machine shows **Access denied** | The token changed (`asterism rotate-token`, reinstall with removed data): pair again, or paste the new token in the machine's details. The error also explains a Tailscale identity refusal. See `tailscale.identityCheck` in SECURITY.md |
-| "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`) |
+| "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`; on a Mac or Linux, `install.sh --port 7431`) |
 | A file link says **Previews are not available right now** | Previews use the next port (7421) on this computer only, and another program has it. `daemon.log` says so; Asterism retries every 30 seconds. To move them, set `"previewPort"` in `config.json` and restart the service |
 | On a Mac, a file says **macOS did not let Asterism read this folder** | Documents, Desktop and Downloads need your permission: on the Mac, allow `node` in System Settings → Privacy & Security → Files and Folders (or Full Disk Access), then click Try again |
 | Agent shows **Not installed** | The CLI is not on the PATH a new terminal gets. Install it, then check with `where claude` in a *new* terminal. Asterism rereads the PATH without a restart |
@@ -286,7 +387,10 @@ next login.
 | Adding a Mac fails with **whois failed** | Tailscale must be running on the Mac. Asterism uses the Tailscale app's own command-line tool (or `/usr/local/bin/tailscale`, `/opt/homebrew/bin/tailscale`) |
 | On a Mac, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new Terminal window does (`~/.zprofile`, `~/.zshrc`). Check `command -v claude` in a *new* Terminal window. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, Homebrew, `/usr/local/bin`) |
 | On a Mac, every session fails with **posix_spawnp failed** | node-pty's helper lost its permissions. The service fixes them when it starts (`asterism stop`, then `asterism start`); reinstalling also does |
-| Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`). Never contains terminal content or tokens |
+| A Linux server shows **Offline** | Is the server up, with Tailscale connected (`tailscale status`)? On the server, as the user Asterism was installed for: `asterism status` and `systemctl --user status asterism`; `journalctl --user -u asterism` and `~/.local/share/asterism/logs/daemon.log` say why it stopped. If it stops when you log out, lingering is off: `loginctl enable-linger "$USER"` (if that is refused, as root: `loginctl enable-linger <user>`). With `ufw` on: `sudo ufw allow in on tailscale0 to any port 7420 proto tcp` |
+| On Linux, `systemctl --user` says **Failed to connect to bus** | The shell came from `su` or `sudo -u`, which start no user session. Log in over SSH as that user instead. The `asterism` command finds the service by itself while the service runs |
+| On Linux, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new SSH login does (`~/.profile`, `~/.bashrc`). Check `command -v claude` in a *new* SSH session. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, `/usr/local/bin`) |
+| Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`; on Linux, `~/.local/share/asterism/logs/daemon.log`, and crashes in `journalctl --user -u asterism`). Never contains terminal content or tokens |
 
 ## Adding other CLI agents
 

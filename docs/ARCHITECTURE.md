@@ -198,15 +198,43 @@ Mac like any PC. What differs on a Mac (`env.ts`, `agents.ts`, `macos.ts`, `inst
   permissions written into the archive, and ships the official Node.js tarball unpacked
   only on the Mac by `install.sh`, so its permissions and code signature stay intact.
 
+## On Linux
+
+Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
+`package-linux.ts`):
+
+- **Start and stop**: a systemd user service, `~/.config/systemd/user/asterism.service`.
+  `Restart=on-failure`, so `asterism stop`, which exits cleanly, is not undone.
+  `KillMode=mixed`: only the service gets the stop signal, so it ends its sessions in order
+  and keeps what Resume needs; anything still running afterwards is killed. Lingering
+  (`loginctl enable-linger`) starts the user's service manager at boot and keeps it after
+  logout. `asterism start` goes through systemd when the unit exists. A shell opened with
+  `su -` has no `XDG_RUNTIME_DIR`, so the CLI finds the user's bus in `/run/user/<uid>`
+  itself.
+- **Environment**: the login shell's exports, as on a Mac (`bash -l -i`, so `~/.profile`
+  and `~/.bashrc`), plus `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` from the service.
+  `LANG` comes from the service when it is UTF-8; otherwise sessions get `C.UTF-8`.
+- **Built-in agents**: Claude Code, Codex and the login shell, as on a Mac. The OS name
+  comes from `/etc/os-release`.
+- **Tailscale**: `tailscale whois` and `status` work without root. A server enrolled with
+  a tagged key has no Tailscale user, so the same-user check refuses it, with a reason
+  that points to `tailscale.allowedLogins`.
+- **No browser**: on a server, `asterism open` says where to use Asterism from instead.
+- **node-pty**: the npm package has no Linux binaries. `package-linux.ts` compiles
+  `pty.node` in a container on AlmaLinux 8, for x64 and for ARM64 (under emulation). Glibc
+  2.28 there is also Node.js 24's own floor. The script then checks with `objdump` that the
+  binary needs no newer glibc or C++ runtime, and caches it. On Linux, node-pty calls
+  `forkpty` directly, so there is no `spawn-helper`.
+- **Packaging**: as for the Mac, a tarball that carries the official Node.js release;
+  `install.sh` unpacks it on the server after checking its checksum, then checks that
+  the terminal library loads.
+
 ## Extending
 
 - **Another CLI agent**: add a profile to `agents` in `config.json` (id, name, command,
   args, env). Nothing in the core is specific to Claude Code or Codex, apart from the
   icons.
-- **Linux**: the macOS code paths (login-shell environment, POSIX shells, the tarball
-  and `install.sh`) apply almost as they are. What remains: a systemd user service in
-  place of the LaunchAgent (with `loginctl enable-linger` for a machine nobody logs in
-  to), node-pty binaries built for Linux (node-pty has no Linux prebuilds), and a
-  firewall note. Intel Macs need only a `--x64` package and a test.
+- **Intel Macs**: a `--x64` package and a test. **Alpine and other musl systems**: a
+  Node.js and node-pty built for musl.
 - **Sessions that survive a service restart**: move `SessionManager` into a separate
   long-lived process (the "pty host" pattern) behind the same interface.

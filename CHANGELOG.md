@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 — unreleased
+
+- **Run sessions on a Linux server.** A cloud server (for example Hetzner's x86 or Arm
+  plans) is managed from the PC you work at, like a remote PC or a Mac. x64 and ARM64,
+  with systemd and glibc 2.28 or later: Ubuntu 22.04 or later, Debian 12 or later, Fedora,
+  RHEL 8 and its rebuilds; not Alpine. `install.sh` installs it for the user who runs it,
+  without root, as a systemd user service with lingering, so it starts at boot and keeps
+  running with nobody logged in. See INSTALL.md, section 5.
+- Sessions get what a new SSH login gets: the login shell's PATH and settings, the
+  user's runtime folder and session bus, and a UTF-8 locale.
+- `asterism start` goes through systemd, also from a shell opened with `su -`, and
+  `asterism stop` keeps the service stopped. On a server without a desktop, `asterism open`
+  says where to use Asterism from.
+- The machine list shows the distribution's name (from `/etc/os-release`).
+- A server enrolled with a tagged Tailscale key is refused with a reason that says what to
+  set (`tailscale.allowedLogins`), instead of a bare identity error.
+- Releases: `npm run package:linux` builds both Linux packages. It compiles the terminal
+  library in Docker against the oldest supported glibc and checks what it needs.
+
 ## 0.7.0 — unreleased
 
 - **Security: update every machine.** The listener for other machines refuses whatever a

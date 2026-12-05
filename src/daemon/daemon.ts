@@ -242,7 +242,11 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if (who.login && allowList.includes(who.login.toLowerCase())) return { ok: true };
     if (mode === 'allowlist') return { ok: false, reason: `Tailscale identity ${who.login ?? who.node ?? 'unknown'} is not in tailscale.allowedLogins` };
     if (who.tagged) return { ok: false, reason: `Tagged device ${who.node ?? ''} must be listed in tailscale.allowedLogins or identityCheck turned off` };
-    const self = (await tailscaleStatus())?.self.login;
+    const selfStatus = (await tailscaleStatus())?.self;
+    if (selfStatus?.tagged) {
+      return { ok: false, reason: 'This machine is a tagged Tailscale device, so there is no Tailscale user to compare with: list the logins that may manage it in tailscale.allowedLogins in its config.json' };
+    }
+    const self = selfStatus?.login;
     if (!self) return { ok: false, reason: 'Could not determine the Tailscale user of this machine' };
     if (who.login?.toLowerCase() === self.toLowerCase()) return { ok: true };
     return { ok: false, reason: `Tailscale user ${who.login ?? 'unknown'} is not allowed on this machine` };

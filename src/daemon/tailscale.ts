@@ -83,9 +83,10 @@ interface RawNode {
   Online?: boolean;
   LastSeen?: string;
   UserID?: number;
+  Tags?: string[];
 }
 
-interface RawStatus {
+export interface RawStatus {
   BackendState?: string;
   Self?: RawNode;
   Peer?: Record<string, RawNode>;
@@ -121,7 +122,7 @@ export function cachedTailscaleSelf(): TailscaleSelf | null {
   return statusCache?.value?.self ?? null;
 }
 
-function parseStatus(raw: RawStatus): TailscaleStatus {
+export function parseStatus(raw: RawStatus): TailscaleStatus {
   const selfNode = raw.Self ?? {};
   const login = selfNode.UserID !== undefined ? raw.User?.[String(selfNode.UserID)]?.LoginName : undefined;
   const ips = selfNode.TailscaleIPs ?? [];
@@ -134,6 +135,7 @@ function parseStatus(raw: RawStatus): TailscaleStatus {
     hostName: selfNode.HostName,
     tailnet: raw.CurrentTailnet?.Name,
     login,
+    ...((selfNode.Tags?.length ?? 0) > 0 ? { tagged: true } : {}),
   };
   const peers: TailnetPeer[] = Object.values(raw.Peer ?? {}).map((p) => ({
     hostName: p.HostName ?? p.DNSName?.split('.')[0] ?? '?',

@@ -133,7 +133,10 @@ describe('daemon restart', () => {
 
     const again = await startTestDaemon({ home: own.home, port });
     try {
-      const info = await getSession(again.daemon, s.id);
+      // The first request can go out on fetch's pooled keep-alive connection to the old
+      // daemon, which closed it a moment earlier: Node's fetch misses that close when a child
+      // process exited just before (every time on Linux). Retry until the new daemon answers.
+      const info = await eventually(() => getSession(again.daemon, s.id), 5_000, 'the restarted daemon');
       expect(info.name).toBe('survivor');
       expect(info.status).toBe('exited');
       expect(info.exitReason).toMatch(/service stopped/);

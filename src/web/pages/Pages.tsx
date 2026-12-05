@@ -270,6 +270,7 @@ export function MachinesPage() {
                   <button key={id} className={`chip ${os === id ? 'active' : ''}`} onClick={() => setOs(id)}>
                     {id === 'win32' && <WindowsGlyph size={13} color={os === id ? '#fff' : '#3b9cff'} />}
                     {id === 'darwin' && <OsGlyph platform="darwin" size={13} />}
+                    {id === 'linux' && <OsGlyph platform="linux" size={13} />}
                     {label}
                   </button>
                 ))}

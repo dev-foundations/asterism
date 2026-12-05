@@ -32,6 +32,8 @@ export interface TailscaleSelf {
   hostName?: string;
   tailnet?: string;
   login?: string;
+  /** Enrolled with tags (e.g. a server added with a tagged auth key): it has no user. */
+  tagged?: boolean;
 }
 
 export interface OsInfo {

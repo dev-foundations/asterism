@@ -1,10 +1,12 @@
 # Asterism
 
 Manage many **genuine, interactive** Claude Code and Codex CLI sessions on your Windows
-PCs and Macs, the local one and remote ones reached through Tailscale, from one window.
+PCs, Macs and Linux servers, the local one and remote ones reached through Tailscale, from
+one window.
 
 Each agent runs in a real pseudoterminal on its own machine (ConPTY on Windows, a Unix
-PTY on macOS), exactly as in Windows Terminal, Terminal.app or the VS Code terminal:
+PTY on macOS and Linux), exactly as in Windows Terminal, Terminal.app, an SSH session or
+the VS Code terminal:
 same TUI, colours, slash commands,
 permission prompts, keyboard shortcuts, logins, subscriptions and settings. Asterism
 only relays your keystrokes and the screen. It never calls an LLM API,
@@ -13,7 +15,8 @@ never types for the agent.
 
 ## What it does
 
-- **Machines**: this computer plus any Windows PC or Mac on your tailnet. Install Asterism
+- **Machines**: this computer plus any Windows PC, Mac or Linux machine (a cloud server,
+  for example) on your tailnet. Install Asterism
   on it and add it from **Add machine**, which lists your Tailscale devices running
   Asterism; Tailscale vouches for both ends, so there is no code to copy. A machine can be
   managed from several others. See online/offline status, latency, OS and which agents
@@ -22,7 +25,7 @@ never types for the agent.
   another project, group by machine or project, reconnect, stop, archive (restore later)
   and delete. **Resume** a stopped Claude Code or Codex session and it continues its own
   conversation, even when several share a folder; or start a **New conversation**. Claude Code and Codex CLI work out of the box, with
-  PowerShell and Command Prompt on Windows and your login shell (zsh) on a Mac; any other
+  PowerShell and Command Prompt on Windows and your login shell on a Mac or Linux; any other
   CLI can be added in `config.json`.
 - **Workspace**: tabs and split panes (side by side or stacked, resizable and
   maximisable), with most of the window left to the terminals. A sessions panel on the
@@ -43,7 +46,8 @@ never types for the agent.
   update needed.
 - **Desktop app** for Windows (WebView2) that hands every shortcut to the terminal,
   including the Ctrl+W, Ctrl+T and Ctrl+N a browser tab would keep. The same UI also works
-  in a browser, which is how a Mac shows it.
+  in a browser, which is how a Mac shows it. A Linux server is managed from the PC you
+  work at.
 
 ## Install
 
@@ -51,8 +55,9 @@ Build the releases once, then install them on every machine:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.7.0-win-x64.zip
-npm run package:mac      # -> release\Asterism-0.7.0-macos-arm64.tar.gz (builds on Windows too)
+npm run package          # -> release\Asterism-0.8.0-win-x64.zip
+npm run package:mac      # -> release\Asterism-0.8.0-macos-arm64.tar.gz (builds on Windows too)
+npm run package:linux    # -> release\Asterism-0.8.0-linux-x64.tar.gz and -linux-arm64 (needs Docker)
 ```
 
 On each Windows PC, unzip the release and run:
@@ -64,13 +69,21 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 On each Mac (Apple Silicon, macOS 13.5 or later), in Terminal:
 
 ```bash
-tar -xzf Asterism-0.7.0-macos-arm64.tar.gz
-bash Asterism-0.7.0-macos-arm64/install.sh
+tar -xzf Asterism-0.8.0-macos-arm64.tar.gz
+bash Asterism-0.8.0-macos-arm64/install.sh
+```
+
+On each Linux machine (x64 or ARM64, with systemd: Ubuntu 22.04 or later, Debian 12 or
+later and the like), over SSH as the user that should run the agents:
+
+```bash
+tar -xzf Asterism-0.8.0-linux-x64.tar.gz
+bash Asterism-0.8.0-linux-x64/install.sh
 ```
 
 The PC you work from then shows everything under **Start → Asterism**. Install it the
 same way on every other machine, then add them from **Machines → Add machine**. The full
-guide, including remote PCs, Macs, updates, uninstalling and troubleshooting, is in
+guide, including remote PCs, Macs, Linux servers, updates, uninstalling and troubleshooting, is in
 [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Develop
@@ -90,10 +103,10 @@ npm run typecheck
 
 ## Tests
 
-`npm test` runs on Windows and on macOS against real pseudoterminals. Nothing is mocked.
+`npm test` runs on Windows, macOS and Linux against real pseudoterminals. Nothing is mocked.
 Run `npm run build` first: the UI test drives the built UI in headless Edge and is skipped
 when `dist/web` or Edge is missing (so it runs on Windows). The shell tests use PowerShell
-on Windows and `/bin/sh` on macOS.
+on Windows and `/bin/sh` on macOS and Linux.
 
 | Suite | What it proves |
 |---|---|
@@ -106,7 +119,7 @@ on Windows and `/bin/sh` on macOS.
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten |
 | `test/unit/resume.test.ts` | Which commands get Claude Code's or Codex's resume rules, custom rules, where the arguments go, the arguments that already choose a conversation, UUIDv7 times, Claude Code's process records (never its `.key` files) and Codex's conversation files (id, folder and source only) |
-| `test/unit/platforms.test.ts` | Where data lives per OS; on a Mac, the login shell's environment without the shell's own state or nested-session markers, a UTF-8 locale, the fallback PATH, the probe's output parsing, and a shell that hangs; built-in shells per OS; finding the Tailscale CLI on a Mac; Mac paths in breadcrumbs and shortened paths; the macOS archive keeps permissions and long paths; on a Mac also node-pty's helper and staying awake while sessions run |
+| `test/unit/platforms.test.ts` | Where data lives per OS; on a Mac, the login shell's environment without the shell's own state or nested-session markers, a UTF-8 locale, the fallback PATH, the probe's output parsing, and a shell that hangs; built-in shells per OS; finding the Tailscale CLI on a Mac; Mac paths in breadcrumbs and shortened paths; the macOS archive keeps permissions and long paths; on a Mac also node-pty's helper and staying awake while sessions run; on Linux, the service's runtime folder and session bus reach the sessions with a UTF-8 locale, the systemd unit's place, finding the user's service manager from a `su -` shell, the distribution's name from `/etc/os-release`, finding the Tailscale CLI, and a tagged Tailscale device |
 | `test/e2e/resume.test.ts` | A stopped agent session shows Resume and New conversation (its pane and its menu), a stopped shell Restart; Resume continues the conversation |
 | `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, archived sessions only on the Archive page (after Projects in the icon bar), which restores them and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines, switching to an agent the other machine has |
 
@@ -118,24 +131,29 @@ src/daemon/              the per-machine service (host API, hub, ConPTY / Unix P
 src/web/                 React + xterm.js UI
 desktop/                 WebView2 desktop window (.NET 10, Windows)
 scripts/                 package.ps1, install.ps1, uninstall.ps1, build-desktop.ps1 (Windows);
-                         package-macos.ts, install.sh, uninstall.sh (macOS)
+                         package-macos.ts, install.sh, uninstall.sh (macOS);
+                         package-linux.ts, install-linux.sh, uninstall-linux.sh (Linux)
 test/                    unit, integration (real pseudoterminals) and UI tests
 docs/                    INSTALL, ARCHITECTURE, SECURITY
 ```
 
 ## Limits of this MVP
 
-- Windows (x64) and macOS on Apple Silicon. Not yet: Intel Macs and Linux (node-pty
-  supports both; Linux needs a systemd user service, an installer and node-pty binaries
-  built for it). No desktop window on a Mac: the UI opens in the browser.
+- Windows (x64), macOS on Apple Silicon and Linux (x64 and ARM64, glibc 2.28 or later,
+  systemd). Not yet: Intel Macs, musl-based Linux (Alpine). No desktop window on a Mac or
+  Linux: the UI opens in the browser, and a Linux server is managed from another machine.
 - Sessions end when the service on their machine stops, you sign out or the machine
   reboots (an update stops it too). They are listed as stopped, and **Resume** continues
   each agent's own conversation; when Asterism cannot tell which one it was (two Codex
   sessions in one folder at the same time, sessions from before 0.7.0), the agent's list
   opens instead.
-- A remote machine needs a signed-in user; a locked screen is fine.
-- Tested on Windows 11 Pro (build 26200) and macOS 26.7 (Apple Silicon). Windows 10 1809+,
-  Server 2019+ and macOS 13.5 to 15 should work but have not been tried.
+- A remote Windows PC or Mac needs a signed-in user (a locked screen is fine); a Linux
+  server needs nobody logged in.
+- Tested on Windows 11 Pro (build 26200), macOS 26.7 (Apple Silicon) and Ubuntu 24.04 with
+  systemd (x64, under WSL). The Linux release was also installed and run without systemd in
+  containers: Ubuntu 22.04 and 26.04, Debian 12 and 13, Fedora 45 and AlmaLinux 8 (x64),
+  and Ubuntu 24.04 and Debian 12 on ARM64 under emulation. Not yet on a real Linux server.
+  Windows 10 1809+, Server 2019+ and macOS 13.5 to 15 should work but have not been tried.
 - Pasting images into an agent reads the clipboard of the machine the agent runs on, as
   over SSH (not verified yet).
 - Previews show files, not running web servers: a page an agent serves with `npm run dev`

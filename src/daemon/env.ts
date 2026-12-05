@@ -128,12 +128,24 @@ export interface RegistryEnv {
 /** macOS / Linux: what the user's login shell exports, as a new Terminal window gets it. */
 export interface ShellEnv {
   vars: Record<string, string>;
-  /** UTF-8 locale for LANG when the shell sets none (macOS: from the system language). */
+  /** UTF-8 locale for LANG when the shell sets none (macOS: from the system language; Linux: the system locale). */
   defaultLang?: string;
 }
 
 /** Describe the shell that ran, not the session that is about to start. */
 const SHELL_STATE = new Set(['PWD', 'OLDPWD', 'SHLVL', '_']);
+
+/** Who the user is: taken from the service when the login shell does not export it. */
+const SERVICE_IDENTITY = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR'];
+
+/** Linux: what systemd gives the service and pam_systemd gives a login (not the shell). */
+const LINUX_SESSION_VARS = ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
+
+/** Linux: the system locale, as systemd hands it to the service, when it is UTF-8. */
+export function linuxDefaultLang(env: Record<string, string | undefined>): string | undefined {
+  const lang = env.LANG;
+  return lang && /\.utf-?8$/i.test(lang) ? lang : undefined;
+}
 
 /**
  * Folders where CLIs usually live on macOS and Linux, for when the login shell cannot be
@@ -175,8 +187,10 @@ export function composeEnv(
     if (joined) env.set('Path', joined);
   } else if (platform !== 'win32' && shell) {
     for (const [k, v] of Object.entries(shell.vars)) if (!isScrubbed(k) && !SHELL_STATE.has(k)) env.set(k, v);
-    // The shell normally exports these; keep the service's own values if it did not.
-    for (const k of ['HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR']) {
+    // The shell normally exports these; keep the service's own values if it did not. On
+    // Linux a new SSH login also gets the user's runtime folder and bus from pam_systemd,
+    // which `systemctl --user` and other per-user services need.
+    for (const k of platform === 'linux' ? [...SERVICE_IDENTITY, ...LINUX_SESSION_VARS] : SERVICE_IDENTITY) {
       const v = base[k];
       if (!env.get(k) && typeof v === 'string') env.set(k, v);
     }
@@ -292,7 +306,7 @@ export function readShellEnv(shell: string, base: Record<string, string | undefi
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
       TERM: 'xterm-256color',
     };
-    for (const k of ['TMPDIR', '__CF_USER_TEXT_ENCODING']) {
+    for (const k of process.platform === 'linux' ? ['TMPDIR', ...LINUX_SESSION_VARS] : ['TMPDIR', '__CF_USER_TEXT_ENCODING']) {
       const v = base[k];
       if (typeof v === 'string') probeEnv[k] = v;
     }
@@ -406,7 +420,7 @@ export class EnvProvider {
     }
     const shell = loginShell();
     try {
-      const [vars, defaultLang] = await Promise.all([readShellEnv(shell, process.env), process.platform === 'darwin' ? macDefaultLang() : Promise.resolve(undefined)]);
+      const [vars, defaultLang] = await Promise.all([readShellEnv(shell, process.env), process.platform === 'darwin' ? macDefaultLang() : Promise.resolve(linuxDefaultLang(process.env))]);
       return { snap: { registry: null, shell: { vars, defaultLang } }, ok: true };
     } catch (err) {
       this.log.warn('could not read the login shell environment; using the service environment and the usual folders', { shell, error: String(err) });

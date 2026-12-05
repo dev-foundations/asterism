@@ -9,11 +9,12 @@ import path from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { builtinAgents } from '../../src/daemon/agents.ts';
 import { defaultDataDir } from '../../src/daemon/config.ts';
-import { composeEnv, fallbackUserPaths, parseShellEnvOutput, readShellEnv } from '../../src/daemon/env.ts';
+import { composeEnv, fallbackUserPaths, linuxDefaultLang, parseShellEnvOutput, readShellEnv } from '../../src/daemon/env.ts';
+import { linuxOsName, parseOsRelease, systemdUnitPath, userBusEnv } from '../../src/daemon/linux.ts';
 import { SleepGuard } from '../../src/daemon/macos.ts';
 import { Logger } from '../../src/daemon/logger.ts';
 import { ensurePtyHelperExecutable } from '../../src/daemon/session.ts';
-import { tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
+import { parseStatus, tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
 import { pathCrumbs, shortPath } from '../../src/web/lib/format.ts';
 import { createTarGz, listTar } from '../../scripts/targz.ts';
 
@@ -94,6 +95,92 @@ describe('session environment on macOS', () => {
     fs.writeFileSync(hang, '#!/bin/sh\nsleep 30\n', { mode: 0o755 });
     await expect(readShellEnv(hang, { HOME: dir }, 500)).rejects.toThrow(/did not finish/);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('session environment on Linux', () => {
+  // What a systemd user service gets: the manager's runtime folder, bus and system locale.
+  const service = {
+    HOME: '/home/me',
+    USER: 'me',
+    LOGNAME: 'me',
+    SHELL: '/bin/bash',
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    LANG: 'de_DE.UTF-8',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    INVOCATION_ID: 'abc',
+    ASTERISM_HOME: '/home/me/.local/share/asterism',
+  };
+
+  test("the login shell's exports plus the runtime folder and bus a new SSH login gets", () => {
+    const env = composeEnv(service, null, 'linux', { vars: { HOME: '/home/me', PATH: '/home/me/.local/bin:/usr/bin:/bin', SHLVL: '1' }, defaultLang: linuxDefaultLang(service) });
+    expect(env.PATH).toBe('/home/me/.local/bin:/usr/bin:/bin');
+    expect(env.XDG_RUNTIME_DIR).toBe('/run/user/1000');
+    expect(env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/run/user/1000/bus');
+    expect(env.USER).toBe('me');
+    // The system locale when the shell sets none; never the service's own bookkeeping.
+    expect(env.LANG).toBe('de_DE.UTF-8');
+    for (const gone of ['SHLVL', 'INVOCATION_ID', 'ASTERISM_HOME']) expect(env[gone]).toBeUndefined();
+    // The shell's own values win.
+    expect(composeEnv(service, null, 'linux', { vars: { PATH: '/usr/bin', XDG_RUNTIME_DIR: '/tmp/rt' } }).XDG_RUNTIME_DIR).toBe('/tmp/rt');
+  });
+
+  test('a Mac never takes them from the service', () => {
+    const env = composeEnv(service, null, 'darwin', { vars: { PATH: '/usr/bin' } });
+    expect(env.XDG_RUNTIME_DIR).toBeUndefined();
+    expect(env.DBUS_SESSION_BUS_ADDRESS).toBeUndefined();
+  });
+
+  test('the system locale counts only when it is UTF-8; otherwise C.UTF-8', () => {
+    expect(linuxDefaultLang({ LANG: 'en_US.UTF-8' })).toBe('en_US.UTF-8');
+    expect(linuxDefaultLang({ LANG: 'C.utf8' })).toBe('C.utf8');
+    expect(linuxDefaultLang({ LANG: 'C' })).toBeUndefined();
+    expect(linuxDefaultLang({})).toBeUndefined();
+    expect(composeEnv({ ...service, LANG: 'POSIX' }, null, 'linux', { vars: { PATH: '/usr/bin' }, defaultLang: linuxDefaultLang({ LANG: 'POSIX' }) }).LANG).toBe('C.UTF-8');
+  });
+});
+
+describe('Linux service and system', () => {
+  test('the systemd unit lives in the user configuration folder', () => {
+    expect(systemdUnitPath('/home/me', {})).toBe('/home/me/.config/systemd/user/asterism.service');
+    expect(systemdUnitPath('/home/me', { XDG_CONFIG_HOME: '/cfg' })).toBe('/cfg/systemd/user/asterism.service');
+    expect(systemdUnitPath('/home/me', { XDG_CONFIG_HOME: 'relative' })).toBe('/home/me/.config/systemd/user/asterism.service');
+  });
+
+  test('without XDG_RUNTIME_DIR (su -), systemctl --user is pointed at the running manager', () => {
+    const bus = (p: string) => p === '/run/user/1000/bus';
+    expect(userBusEnv({ PATH: '/usr/bin' }, 1000, bus)).toEqual({ PATH: '/usr/bin', XDG_RUNTIME_DIR: '/run/user/1000' });
+    expect(userBusEnv({ PATH: '/usr/bin' }, 1001, bus)).toEqual({ PATH: '/usr/bin' });
+    expect(userBusEnv({ XDG_RUNTIME_DIR: '/run/user/7' }, 1000, bus)).toEqual({ XDG_RUNTIME_DIR: '/run/user/7' });
+  });
+
+  test("the distribution's name from os-release", () => {
+    expect(parseOsRelease('PRETTY_NAME="Ubuntu 24.04.1 LTS"\nNAME="Ubuntu"\nVERSION_ID="24.04"\n')).toBe('Ubuntu 24.04.1 LTS');
+    expect(parseOsRelease("PRETTY_NAME='Debian GNU/Linux 12 (bookworm)'\r\nID=debian\r\n")).toBe('Debian GNU/Linux 12 (bookworm)');
+    expect(parseOsRelease('NAME=Fedora\nVERSION_ID=41\n')).toBe('Fedora 41');
+    expect(parseOsRelease('PRETTY_NAME="Say \\"hi\\"\\u0007"\n')).toBe('Say "hi"\\u0007');
+    expect(parseOsRelease('PRETTY_NAME="a\u0007b"')).toBe('ab');
+    expect(parseOsRelease('# nothing here\n')).toBeUndefined();
+    expect(parseOsRelease(`PRETTY_NAME="${'x'.repeat(200)}"`)).toHaveLength(80);
+  });
+
+  test.runIf(process.platform === 'linux')("this machine's own name", () => {
+    expect(linuxOsName()).toMatch(/\S/);
+  });
+
+  test('the Tailscale CLI: PATH, then where the packages put it', () => {
+    expect(tailscaleCliCandidates('linux', '/usr/local/bin:/usr/bin')).toEqual(['/usr/local/bin/tailscale', '/usr/bin/tailscale']);
+    expect(tailscaleCliCandidates('linux', '')).toEqual(['/usr/bin/tailscale', '/usr/local/bin/tailscale']);
+    expect(tailscaleCliEnv('linux', { PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin' });
+  });
+
+  test('a server enrolled with a tagged auth key is marked tagged; a person\'s device is not', () => {
+    const tagged = parseStatus({ BackendState: 'Running', Self: { UserID: 2, Tags: ['tag:server'], TailscaleIPs: ['100.64.0.9'] }, User: { '2': { LoginName: 'tagged-devices' } } });
+    expect(tagged.self.tagged).toBe(true);
+    const mine = parseStatus({ BackendState: 'Running', Self: { UserID: 1, TailscaleIPs: ['100.64.0.8'] }, User: { '1': { LoginName: 'me@example.com' } } });
+    expect(mine.self.tagged).toBeUndefined();
+    expect(mine.self.login).toBe('me@example.com');
   });
 });
 
