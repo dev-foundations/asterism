@@ -177,10 +177,30 @@ export function fallbackUserPaths(home: string, platform: NodeJS.Platform = proc
 }
 
 /**
+ * The values Windows keeps per logon (the account's name and domain, and the profile
+ * folders). Windows applies them after the persisted Machine and User variables, so a
+ * Machine `USERNAME=SYSTEM`, present on every PC, never reaches a terminal.
+ */
+const WINDOWS_LOGON_VARS = new Set([
+  'USERNAME',
+  'USERDOMAIN',
+  'USERDOMAIN_ROAMINGPROFILE',
+  'USERDNSDOMAIN',
+  'LOGONSERVER',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'HOMESHARE',
+]);
+
+/**
  * Compose the environment a freshly opened terminal would get.
  * Windows: the per-logon system values of the daemon's own environment, overlaid with
- * the persisted Machine and then User variables, PATH = machine + user. Nothing else is
- * inherited from whatever process happened to start the daemon.
+ * the persisted Machine and then User variables, then the logon's own values again (as
+ * Windows does), PATH = machine + user. Nothing else is inherited from whatever process
+ * happened to start the daemon.
  * macOS / Linux: what the user's login shell exports (`shell`), minus the shell's own
  * state and known nested-session markers, with a UTF-8 locale when it sets none.
  * Without either (the registry or the shell could not be read): the inherited
@@ -198,6 +218,9 @@ export function composeEnv(
     for (const [k, v] of Object.entries(base)) if (typeof v === 'string' && WINDOWS_SYSTEM_VARS.has(k.toUpperCase())) env.set(k, v);
     for (const [k, v] of Object.entries(registry.machine)) if (k.toUpperCase() !== 'PATH') env.set(k, v);
     for (const [k, v] of Object.entries(registry.user)) if (k.toUpperCase() !== 'PATH') env.set(k, v);
+    // Windows applies the logon's own values after the persisted ones: the Machine variables
+    // hold USERNAME=SYSTEM on every PC, and a session must get the signed-in user's name.
+    for (const [k, v] of Object.entries(base)) if (typeof v === 'string' && WINDOWS_LOGON_VARS.has(k.toUpperCase())) env.set(k, v);
     const machinePath = findCi(registry.machine, 'PATH');
     const userPath = findCi(registry.user, 'PATH');
     const joined = [machinePath, userPath].filter((p): p is string => !!p && p.length > 0).join(';');

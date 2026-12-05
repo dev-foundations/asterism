@@ -86,6 +86,21 @@ describe('session environment', () => {
     expect(env.COLORTERM).toBe('truecolor');
   });
 
+  test('Windows: USERNAME is the signed-in user, not the machine-wide SYSTEM', () => {
+    // Every Windows PC keeps USERNAME=SYSTEM among its Machine variables; a new terminal still
+    // gets the signed-in user, because Windows applies the logon's own values after them.
+    const env = composeEnv(
+      { ...inherited, USERNAME: 'me', USERDOMAIN: 'PC' },
+      { machine: { USERNAME: 'SYSTEM', Path: 'C:\\Windows', PATHEXT: '.COM;.EXE' }, user: { PATH: 'C:\\Users\\me\\bin' } },
+      'win32',
+    );
+    expect(env.USERNAME).toBe('me');
+    expect(env.USERDOMAIN).toBe('PC');
+    expect(Object.keys(env).filter((k) => k.toUpperCase() === 'USERNAME')).toHaveLength(1);
+    expect(env.USERPROFILE).toBe('C:\\Users\\me');
+    expect(env.PATHEXT).toBe('.COM;.EXE');
+  });
+
   test('fallback (no registry): inherited environment minus nested-session markers', () => {
     const env = composeEnv(inherited, null, 'win32');
     expect(env.CLAUDECODE).toBeUndefined();

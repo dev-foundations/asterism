@@ -66,6 +66,10 @@
     `npm_config_*`, `GIT_EDITOR` or `TERM_PROGRAM` in `~/.zshrc` or `~/.profile` used to
     be left out, so a project `.npmrc` that reads `${NPM_TOKEN}` worked in Terminal and
     failed in a session.
+  - On Windows, `USERNAME` in a session is your user name. Since 0.3.0 it was `SYSTEM`,
+    the value Windows keeps for the whole machine, so anything that takes your account
+    from it went wrong: a scheduled task registered for `$env:USERDOMAIN\$env:USERNAME`
+    failed, and Python's `getpass.getuser()` answered `SYSTEM`.
   - A viewer that left while its connection was backed up stayed attached to the session
     for 30 more seconds.
   - A token rotation that cannot be saved now changes nothing. It used to leave This
