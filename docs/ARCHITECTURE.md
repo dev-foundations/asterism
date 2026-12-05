@@ -235,8 +235,9 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
 - **node-pty**: the npm package has no Linux binaries. `package-linux.ts` compiles
   `pty.node` in a container on AlmaLinux 8, for x64 and for ARM64 (under emulation). Glibc
   2.28 there is also Node.js 24's own floor. The script then checks with `objdump` that the
-  binary needs no newer glibc or C++ runtime, and caches it. On Linux, node-pty calls
-  `forkpty` directly, so there is no `spawn-helper`.
+  binary needs no newer glibc or C++ runtime (`symbolVersions.ts`; a list with no glibc
+  version means the listing failed, and is refused too), and caches it. On Linux, node-pty
+  calls `forkpty` directly, so there is no `spawn-helper`.
 - **Packaging**: as for the Mac, a tarball that carries the official Node.js release;
   `install.sh` unpacks it on the server after checking its checksum, then checks that
   the terminal library loads.

@@ -17,14 +17,13 @@ import { execFileSync, execSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PTY_FLOORS, newestSymbolVersions } from './symbolVersions.ts';
 import { createTarGz, listTar, type TarEntry } from './targz.ts';
 
 const NODE_MAJOR = 24;
 const ARCHES = ['x64', 'arm64'] as const;
 type Arch = (typeof ARCHES)[number];
 const DOCKER_PLATFORM: Record<Arch, string> = { x64: 'linux/amd64', arm64: 'linux/arm64' };
-/** The newest symbol versions pty.node may need: glibc 2.28 and GCC 8's libstdc++ (RHEL 8). */
-const FLOORS: Record<string, string> = { GLIBC: '2.28', GLIBCXX: '3.4.25', CXXABI: '1.3.11' };
 
 const BUILDER_DOCKERFILE = `FROM almalinux:8
 RUN dnf -y install gcc-toolset-13-gcc-c++ gcc-toolset-13-binutils make python3.11 tar gzip && dnf clean all
@@ -65,16 +64,6 @@ function removeMatching(dir: string, test: (file: string) => boolean): void {
     if (entry.isDirectory()) removeMatching(p, test);
     else if (test(p)) fs.rmSync(p);
   }
-}
-/** -1, 0 or 1, comparing dotted versions numerically (2.28 < 2.3 is false). */
-function compareVersions(a: string, b: string): number {
-  const x = a.split('.').map(Number);
-  const y = b.split('.').map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return Math.sign(d);
-  }
-  return 0;
 }
 function docker(args: string[], opts: { input?: string; quiet?: boolean } = {}): string {
   return execFileSync('docker', args, {
@@ -174,18 +163,15 @@ function ptyBinary(arch: Arch, nodeModules: string, nodeTgz: string): string {
     fs.rmSync(input, { recursive: true, force: true });
     if (!fs.existsSync(binary)) fail(`the build container produced no pty.node for linux-${arch}`);
   }
-  // The symbol versions it needs must exist on the oldest supported system.
+  // The symbol versions it needs must exist on the oldest supported system. The build script
+  // pipes objdump into grep without pipefail, so a failed listing leaves the file empty:
+  // newestSymbolVersions refuses a list with no glibc version in it.
   const versions = fs.readFileSync(path.join(out, 'versions.txt'), 'utf8').split(/\s+/).filter(Boolean);
-  const newest: Record<string, string> = {};
-  for (const v of versions) {
-    const m = /^([A-Z]+)_([\d.]+)$/.exec(v);
-    if (!m) continue;
-    const [, lib, ver] = m as unknown as [string, string, string];
-    if (!FLOORS[lib]) fail(`pty.node for linux-${arch} needs an unexpected symbol version ${v}`);
-    if (!newest[lib] || compareVersions(ver, newest[lib]!) > 0) newest[lib] = ver;
-  }
-  for (const [lib, ver] of Object.entries(newest)) {
-    if (compareVersions(ver, FLOORS[lib]!) > 0) fail(`pty.node for linux-${arch} needs ${lib}_${ver}, newer than the supported ${lib}_${FLOORS[lib]} (delete ${out} after fixing the build)`);
+  let newest: Record<string, string>;
+  try {
+    newest = newestSymbolVersions(versions, PTY_FLOORS);
+  } catch (err) {
+    fail(`pty.node for linux-${arch} ${(err as Error).message} (delete ${out} after fixing the build)`);
   }
   const needed = fs.readFileSync(path.join(out, 'needed.txt'), 'utf8').split(/\s+/).filter(Boolean);
   console.log(`    needs ${Object.entries(newest).map(([l, v]) => `${l}_${v}`).join(', ')}; links ${needed.join(', ')}`);

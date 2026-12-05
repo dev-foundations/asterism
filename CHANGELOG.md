@@ -17,7 +17,8 @@
 - A server enrolled with a tagged Tailscale key is refused with a reason that says what to
   set (`tailscale.allowedLogins`), instead of a bare identity error.
 - Releases: `npm run package:linux` builds both Linux packages. It compiles the terminal
-  library in Docker against the oldest supported glibc and checks what it needs.
+  library in Docker against the oldest supported glibc and checks what it needs; a build
+  whose needs it cannot list is refused, not passed.
 - Fixes, on every system:
   - A `sessions.json` or `machines.json` that could not be read when the service started
     (cut short by a power failure, held by another program, a hand edit) was taken for an

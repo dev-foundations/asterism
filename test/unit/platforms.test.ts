@@ -17,6 +17,7 @@ import { Logger } from '../../src/daemon/logger.ts';
 import { ensurePtyHelperExecutable } from '../../src/daemon/session.ts';
 import { cliFinder, parseStatus, tailscaleCliCandidates, tailscaleCliEnv } from '../../src/daemon/tailscale.ts';
 import { pathCrumbs, shortPath } from '../../src/web/lib/format.ts';
+import { PTY_FLOORS, compareVersions, newestSymbolVersions } from '../../scripts/symbolVersions.ts';
 import { createTarGz, listTar } from '../../scripts/targz.ts';
 
 const isMac = process.platform === 'darwin';
@@ -329,5 +330,35 @@ describe('macOS package archive', () => {
     expect(listed[0]).toMatchObject({ type: 'dir', mode: 0o755 });
     expect(listed[1]).toMatchObject({ type: 'file', mode: 0o755, size: 20 });
     expect(listed[3]).toMatchObject({ mode: 0o644, size: 1000 });
+  });
+});
+
+describe('Linux package: what the terminal library needs from the system', () => {
+  // What package-linux.ts lists (objdump -T) for the pty.node builds of node-pty 1.1.0.
+  const x64 = ['CXXABI_1.3', 'CXXABI_1.3.8', 'CXXABI_1.3.9', 'GLIBCXX_3.4', 'GLIBCXX_3.4.11', 'GLIBCXX_3.4.14', 'GLIBCXX_3.4.22', 'GLIBC_2.14', 'GLIBC_2.2.5', 'GLIBC_2.28', 'GLIBC_2.8'];
+  const arm64 = ['CXXABI_1.3', 'CXXABI_1.3.8', 'CXXABI_1.3.9', 'GLIBCXX_3.4', 'GLIBCXX_3.4.11', 'GLIBCXX_3.4.14', 'GLIBCXX_3.4.22', 'GLIBC_2.17', 'GLIBC_2.28'];
+
+  test('the builds that ship load on the oldest supported system; the newest version of each library counts', () => {
+    for (const build of [x64, arm64]) expect(newestSymbolVersions(build, PTY_FLOORS)).toEqual({ CXXABI: '1.3.9', GLIBCXX: '3.4.22', GLIBC: '2.28' });
+  });
+
+  test('a list without a glibc version is refused: listing the symbols failed, so nothing was checked', () => {
+    // The build script pipes objdump into grep without pipefail: a failure leaves the list empty.
+    expect(() => newestSymbolVersions([], PTY_FLOORS)).toThrow('lists no GLIBC_ symbol version');
+    expect(() => newestSymbolVersions(['GLIBC_'], PTY_FLOORS)).toThrow('lists no GLIBC_ symbol version');
+    expect(() => newestSymbolVersions(['CXXABI_1.3.9', 'GLIBCXX_3.4.22'], PTY_FLOORS)).toThrow('lists no GLIBC_ symbol version');
+  });
+
+  test('a version newer than the oldest supported system has, or a library with no floor, is refused', () => {
+    expect(() => newestSymbolVersions([...x64, 'GLIBC_2.34'], PTY_FLOORS)).toThrow('needs GLIBC_2.34, newer than the supported GLIBC_2.28');
+    expect(() => newestSymbolVersions([...arm64, 'GLIBCXX_3.4.30'], PTY_FLOORS)).toThrow('needs GLIBCXX_3.4.30');
+    expect(() => newestSymbolVersions([...x64, 'GCC_3.0'], PTY_FLOORS)).toThrow('unexpected symbol version GCC_3.0');
+  });
+
+  test('versions compare as numbers, not as text', () => {
+    expect(compareVersions('2.28', '2.3')).toBe(1);
+    expect(compareVersions('2.3', '2.28')).toBe(-1);
+    expect(compareVersions('1.3', '1.3.0')).toBe(0);
+    expect(newestSymbolVersions(['GLIBC_2.3', 'GLIBC_2.28', 'GLIBC_2.10'], PTY_FLOORS)).toEqual({ GLIBC: '2.28' });
   });
 });
