@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.8.0 — unreleased
+## 0.8.0 — 2026-12-05
+
+Also brings everything listed under 0.7.0 below, which was not released on its own.
+**Security: update every machine** (see 0.7.0).
 
 - **Run sessions on a Linux server.** A cloud server (for example Hetzner's x86 or Arm
   plans) is managed from the PC you work at, like a remote PC or a Mac. x64 and ARM64,
@@ -77,7 +80,7 @@
   - Terminals of a machine that is not Windows are never treated as Windows consoles
     (the third number of a Linux kernel version was read as a Windows build).
 
-## 0.7.0 — unreleased
+## 0.7.0 — not released on its own: these changes ship in 0.8.0
 
 - **Security: update every machine.** The listener for other machines refuses whatever a
   web page sends (any request with an `Origin` header; hubs and `asterism join` send none).
