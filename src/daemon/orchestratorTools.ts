@@ -221,7 +221,7 @@ export const TOOLS: ToolDefinition[] = [
     level: 'manage',
     title: 'Resume a stopped session',
     description:
-      'Launches the program of a stopped session again. An agent continues that session’s own conversation when Asterism knows it; otherwise its list of conversations opens (the user has to choose there) or it starts afresh. The answer says which. Its first message is not sent again. After a reboot or an update of a machine, the sessions that were running there are its stopped ones whose exit_reason says that the Asterism service stopped. They ended together: one that says the same with a much larger stopped_seconds_ago ended at an earlier stop and was left stopped since.',
+      'Launches the program of a stopped session again. An agent continues that session’s own conversation when Asterism knows it; otherwise its list of conversations opens (the user has to choose there) or it starts afresh. The answer says which. Its first message is not sent again. A session the user started with arguments of its own is refused (list_sessions says so under resume): those go with every launch, and the user resumes it. After a reboot or an update of a machine, the sessions that were running there are its stopped ones whose exit_reason says that the Asterism service stopped. They ended together: one that says the same with a much larger stopped_seconds_ago ended at an earlier stop and was left stopped since.',
     inputSchema: { type: 'object', properties: { session }, required: ['session'], additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },

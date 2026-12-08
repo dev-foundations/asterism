@@ -467,7 +467,8 @@ such an agent as orchestrator, keep the level at `read`.
   the stopped sessions that say they ended because the Asterism service stopped, and by
   how long ago: one you left stopped after an earlier update says the same, with an older
   time. Each agent continues its own conversation where Asterism knows it; where it opens
-  the agent's list instead, you choose there.
+  the agent's list instead, you choose there. A session you started with arguments of its
+  own (**New session**) is left to you: they would go with the launch again.
 
 A session it started, stopped or archived carries a small robot mark in the lists.
 **Settings → Orchestrator** shows the level, where it may start sessions and what is

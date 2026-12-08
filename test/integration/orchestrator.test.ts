@@ -844,7 +844,7 @@ describe('what it changes, at the manage level', () => {
     c.close();
   });
 
-  test('Resume undoes a stop wherever the session is and whatever it runs: the same session, launched again as its user made it', async () => {
+  test('Resume undoes a stop wherever the session is and whatever it runs, but not with arguments the user gave it', async () => {
     // No machine is listed for new sessions, and a shell is none the orchestrator could start.
     setOrchestrator(ctx, { level: 'manage', createOn: [] });
     const shell = await createSession(ctx.daemon, { agentId: 'ps', cwd: folder(), name: 'a shell of mine' });
@@ -862,17 +862,32 @@ describe('what it changes, at the manage level', () => {
     expect((await tool(ctx.daemon, 'resume_session', { session: shell.id })).body.code).toBe('session-running');
     await http(ctx.daemon, 'POST', `/host/v1/sessions/${shell.id}/terminate`);
 
-    // "As its user made it" is with its arguments, at every launch. A message the user typed among them
-    // (claude "fix the tests") is therefore said again, in the conversation that is continued: the one way
-    // a Resume says anything, and what the user's own Resume does too.
+    // A session's own arguments go with every launch of it: a message the user typed among them
+    // (claude "fix the tests") would be said again in the conversation that continues. So only the
+    // user launches such a session again, and the orchestrator is told so before it tries.
     const launched = launches().length;
     const typed = await createSession(ctx.daemon, { agentId: 'claude', cwd: folder(), name: 'typed by me', args: ['Fix the tests of this folder'] });
     const first = await eventually(() => launches()[launched], 10_000, 'the launch');
     expect(first.args).toEqual(['Fix the tests of this folder', '--session-id', expect.stringMatching(/^[0-9a-f-]{36}$/)]);
     await inState(ctx.daemon, typed.id, 'idle');
-    await text(ctx.daemon, 'stop_session', { session: typed.id });
+    expect(await text(ctx.daemon, 'stop_session', { session: typed.id })).toBe(
+      'typed by me is stopped. It stays in the lists, and only the user resumes it, in Asterism: it was started with arguments of its own.',
+    );
     await hostStopped(ctx.daemon, typed.id);
-    expect(await text(ctx.daemon, 'resume_session', { session: typed.id })).toMatch(/is running again: Claude Code continues that session's conversation\./);
+    await inState(ctx.daemon, typed.id, 'stopped');
+    expect((await row(ctx.daemon, typed.id))!.resume).toBe('only by the user: it was started with arguments of its own');
+    const refused = await tool(ctx.daemon, 'resume_session', { session: typed.id });
+    expect([refused.status, refused.body.code]).toEqual([403, 'resume-not-allowed']);
+    expect(refused.body.error).toMatch(/^typed by me is not resumed by the orchestrator: it was started with arguments of its own, .*The user resumes it in Asterism\.$/);
+    expect(launches()).toHaveLength(launched + 1);
+    expect((await getSession(ctx.daemon, typed.id)).status).toBe('exited');
+    // Archived and brought back, it is still the user's to resume.
+    await text(ctx.daemon, 'archive_session', { session: typed.id });
+    expect(await text(ctx.daemon, 'restore_session', { session: typed.id })).toBe(
+      'typed by me is back in the lists, stopped. Only the user resumes it, in Asterism: it was started with arguments of its own.',
+    );
+    // The user's own Resume launches it as they made it, message and all.
+    expect((await http(ctx.daemon, 'POST', `/host/v1/sessions/${typed.id}/restart`, { body: { mode: 'resume' } })).status).toBe(200);
     const second = await eventually(() => launches()[launched + 1], 10_000, 'the second launch');
     expect(second.args).toEqual(['Fix the tests of this folder', '--resume', first.args[2]]);
     await http(ctx.daemon, 'POST', `/host/v1/sessions/${typed.id}/terminate`);

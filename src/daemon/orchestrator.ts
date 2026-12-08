@@ -58,6 +58,12 @@ type Args = Record<string, unknown>;
 
 const STATE_OF: Record<SessionTone, SessionState> = { attention: 'needs_you', busy: 'working', idle: 'idle', starting: 'starting', exited: 'stopped', offline: 'unreachable' };
 const RESUME_DOES = { exact: 'continues its conversation', list: "opens the agent's list of conversations", fresh: 'starts the agent afresh' } as const;
+/**
+ * The arguments a user gave a session in New session go with every launch of it: a message among
+ * them (claude "fix the tests") would be said again, a script a shell was started with run again.
+ * Only the user launches such a session again.
+ */
+const OWN_ARGUMENTS = 'it was started with arguments of its own';
 /** A loop gone wrong must not start agents without end on every machine. */
 const CREATES_PER_MINUTE = 20;
 const PROMPT_SHOWN = 300;
@@ -620,7 +626,8 @@ export class Orchestrator {
     const stopped = await hit.link.requestSession('POST', sessionPath(now.id, '/terminate'));
     hit.link.remember(stopped);
     this.mark(hit.machine.id, now.id, 'stopped');
-    return { text: `${now.name} is stopped. It stays in the lists, and resume_session ${stopped.resume ? RESUME_DOES[stopped.resume] : 'launches it again'}.`, log };
+    const then = now.args.length ? `only the user resumes it, in Asterism: ${OWN_ARGUMENTS}` : `resume_session ${stopped.resume ? RESUME_DOES[stopped.resume] : 'launches it again'}`;
+    return { text: `${now.name} is stopped. It stays in the lists, and ${then}.`, log };
   }
 
   private async archiveSession(a: Args): Promise<Outcome> {
@@ -650,13 +657,16 @@ export class Orchestrator {
     if (now.archivedAt === undefined) return { text: `${now.name} is not archived.`, log: { ...log, done: false } };
     const restored = await hit.link.requestSession('POST', sessionPath(now.id, '/restore'));
     hit.link.remember(restored);
-    return { text: `${now.name} is back in the lists, stopped. resume_session launches it.`, log };
+    return { text: `${now.name} is back in the lists, stopped. ${now.args.length ? `Only the user resumes it, in Asterism: ${OWN_ARGUMENTS}.` : 'resume_session launches it.'}`, log };
   }
 
   private async resumeSession(a: Args): Promise<Outcome> {
     const hit = this.locate(a.session as string);
     const now = await this.fresh(hit);
     if (now.status !== 'exited') throw new HttpError(409, `${now.name} is already running`, 'session-running');
+    if (now.args.length) {
+      throw new HttpError(403, `${now.name} is not resumed by the orchestrator: ${OWN_ARGUMENTS}, which go with every launch of it (a message among them would be said again, a script run again). The user resumes it in Asterism.`, 'resume-not-allowed');
+    }
     if (hit.link.info && !hit.link.info.features?.includes('resume')) this.tooOld(hit, 'resume its sessions');
     const resumed = await hit.link.requestSession('POST', sessionPath(now.id, '/restart'), { mode: 'resume' });
     hit.link.remember(resumed);
@@ -761,7 +771,7 @@ export class Orchestrator {
       last_typed_seconds_ago: isQuiet(state) ? ago(s.lastInputAt) : undefined,
       stopped_seconds_ago: running ? undefined : ago(s.exitedAt),
       exit_reason: running ? undefined : s.exitReason,
-      resume: running || !s.resume ? undefined : RESUME_DOES[s.resume],
+      resume: running ? undefined : s.args.length ? `only by the user: ${OWN_ARGUMENTS}` : s.resume ? RESUME_DOES[s.resume] : undefined,
       created: isoTime(s.createdAt),
       first_message: typeof s.prompt !== 'string' ? undefined : s.prompt.length > PROMPT_SHOWN ? `${s.prompt.slice(0, PROMPT_SHOWN)}…` : s.prompt,
       by_orchestrator: mark ? Object.keys(mark) : undefined,
