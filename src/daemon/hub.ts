@@ -433,7 +433,7 @@ export interface HubOptions {
  * The registry of machines this computer manages, and their live state.
  * The local machine is always present and reached through 127.0.0.1.
  */
-export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string] }> {
+export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string]; readdressed: [string] }> {
   private readonly links = new Map<string, MachineLink>();
   private readonly store: SavedList;
   private readonly opts: HubOptions;
@@ -522,10 +522,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
     if (existing?.record.isLocal) throw new HttpError(400, 'This is this computer; it is always in the list', 'local-machine');
     if (existing && byName) {
       // Adding by name again (reinstalled there, new token) refreshes the entry.
-      existing.record.host = host;
-      existing.record.port = port;
-      existing.record.token = token;
-      existing.reconnectNow();
+      this.readdress(existing, { host, port, token });
       this.persist();
       this.emit('machine', existing.view());
       return existing.view();
@@ -552,10 +549,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
     const existing = this.links.get(info.machineId);
     if (existing?.record.isLocal) throw new HttpError(400, 'This computer cannot join itself', 'local-machine');
     if (existing) {
-      existing.record.host = h;
-      existing.record.port = port;
-      existing.record.token = token;
-      existing.reconnectNow();
+      this.readdress(existing, { host: h, port, token });
       this.persist();
       this.emit('machine', existing.view());
       this.opts.log.info('machine joined again', { id: info.machineId, host: h, port });
@@ -598,14 +592,27 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
     if (!remote) {
       if (name) this.localName = name;
     } else if (host !== undefined || port !== undefined || token !== undefined) {
-      if (host !== undefined) link.record.host = host;
-      if (port !== undefined) link.record.port = port;
-      if (token !== undefined) link.record.token = token;
-      link.reconnectNow();
+      this.readdress(link, { host, port, token });
     }
     this.persist();
     this.emit('machine', link.view());
     return link.view();
+  }
+
+  /**
+   * Where and how a machine is reached, as given again. Its link connects again at once. When
+   * something did change, whatever else is still connected the old way (the terminals) is told
+   * through 'readdressed'.
+   */
+  private readdress(link: MachineLink, to: { host?: string; port?: number; token?: string }): void {
+    const record = link.record;
+    const moved =
+      (to.host !== undefined && to.host !== record.host) || (to.port !== undefined && to.port !== record.port) || (to.token !== undefined && to.token !== record.token);
+    if (to.host !== undefined) record.host = to.host;
+    if (to.port !== undefined) record.port = to.port;
+    if (to.token !== undefined) record.token = to.token;
+    link.reconnectNow();
+    if (moved) this.emit('readdressed', record.id);
   }
 
   remove(id: string): void {

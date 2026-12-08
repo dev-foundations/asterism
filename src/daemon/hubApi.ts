@@ -212,6 +212,32 @@ export function createHubApi(deps: HubApiDeps) {
   }
 
   /**
+   * The open terminal proxies of each machine, as the function that ends one. A terminal's own
+   * connection says nothing when its machine goes to sleep or drops off the network, and the
+   * page only tries again once its socket closes. So the proxies end when the machine's link
+   * (which pings, and so does notice) stops being online, when the machine is reached another
+   * way from then on, and when its entry is removed.
+   */
+  const proxies = new Map<string, Set<(code: number, reason: string) => void>>();
+  const reachable = new Set<string>();
+  const endProxies = (machineId: string, code: number, reason: string) => {
+    for (const end of [...(proxies.get(machineId) ?? [])]) end(code, reason);
+  };
+  // 4502: the page keeps trying, and is back by itself when the machine is. 4404: nothing to come back to.
+  const onMachineChanged = (machine: MachineView) => {
+    if (machine.status === 'online') reachable.add(machine.id);
+    else if (reachable.delete(machine.id)) endProxies(machine.id, 4502, 'Machine unreachable');
+  };
+  const onMachineReaddressed = (id: string) => endProxies(id, 4502, 'Machine address changed');
+  const onMachineRemoved = (id: string) => {
+    reachable.delete(id);
+    endProxies(id, 4404, 'Machine removed');
+  };
+  hub.on('machine', onMachineChanged);
+  hub.on('readdressed', onMachineReaddressed);
+  hub.on('removed', onMachineRemoved);
+
+  /**
    * Pipe a browser terminal socket to the host's attach socket. Frames are forwarded
    * untouched; backpressure from a slow browser propagates to the host, which then
    * resyncs that viewer instead of slowing the program down.
@@ -229,14 +255,19 @@ export function createHubApi(deps: HubApiDeps) {
 
     const closeBoth = (code: number, reason: string) => {
       if (resumeTimer) clearInterval(resumeTimer);
+      const ofMachine = proxies.get(machineId);
+      if (ofMachine?.delete(closeBoth) && !ofMachine.size) proxies.delete(machineId);
       // A socket still held back never reads the host's answer to the close, and would stay
-      // attached to the session there until ws gives up waiting (30 s).
-      up.resume();
+      // attached to the session there until ws gives up waiting (30 s). Only one that opened:
+      // on one whose connection failed, ws's resume() throws.
+      if (up.readyState === WebSocket.OPEN) up.resume();
       const safeCode = code >= 4000 && code < 5000 ? code : code === 1000 ? 1000 : 4500;
       if (down.readyState === WebSocket.OPEN || down.readyState === WebSocket.CONNECTING) down.close(safeCode, reason.slice(0, 120));
       if (up.readyState === WebSocket.OPEN) up.close(1000, 'viewer left');
       else if (up.readyState === WebSocket.CONNECTING) up.terminate();
     };
+    if (!proxies.has(machineId)) proxies.set(machineId, new Set());
+    proxies.get(machineId)!.add(closeBoth);
 
     up.on('open', () => {
       for (const m of pending.splice(0)) up.send(m.data, { binary: m.isBinary });
@@ -289,6 +320,9 @@ export function createHubApi(deps: HubApiDeps) {
   }
 
   function close(): void {
+    hub.off('machine', onMachineChanged);
+    hub.off('readdressed', onMachineReaddressed);
+    hub.off('removed', onMachineRemoved);
     orchestrator.close();
     for (const ws of wss.clients) ws.terminate();
     wss.close();

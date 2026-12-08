@@ -6,9 +6,10 @@ import { connect } from 'node:net';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { encodePairingCode, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
+import { encodePairingCode, type HostInfo, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
 import { requestJoin } from '../../src/daemon/join.ts';
-import { TermClient, createSession, eventually, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { standInInfo, startStandInHost } from '../standInHost.ts';
 
 let hub: TestDaemon;
 let remote: TestDaemon;
@@ -92,6 +93,13 @@ describe('remote machines', () => {
     c.close();
   });
 
+  test('a terminal opened for a session, or a machine, that is not there is told so (4404)', async () => {
+    const mid = remote.daemon.config.machineId;
+    // The machine refuses the connection the hub opens for it; the hub passes that on and goes on.
+    await expect(TermClient.viaHub(hub.daemon, mid, 'no-such-session')).rejects.toThrow('closed before attach (4404)');
+    await expect(TermClient.viaHub(hub.daemon, 'no-such-machine', 'no-such-session')).rejects.toThrow('closed before attach (4404)');
+  });
+
   test('the remote session survives the hub losing its connection, and the hub reconnects', async () => {
     const mid = remote.daemon.config.machineId;
     const created = await http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${mid}/sessions`, { body: { agentId: 'fixture', cwd: remote.workDir } });
@@ -124,6 +132,8 @@ describe('remote machines', () => {
       return m?.status === 'offline' ? m : undefined;
     }, 15_000);
     expect(offline.error).toBeTruthy();
+    // A terminal opened meanwhile is told to try again later (4502), which the page then does by itself.
+    await expect(TermClient.viaHub(hub.daemon, mid, 'any-session')).rejects.toThrow('closed before attach (4502)');
 
     remote = await startTestDaemon({ home: remote.home, port: remotePort, remoteListener: true });
     await eventually(async () => (await machine(mid))?.status === 'online', 40_000, 'machine back online');
@@ -154,13 +164,78 @@ describe('remote machines', () => {
     expect(await rawStatus(port, '//')).toBe(403);
   });
 
-  test('a removed machine disappears from the hub', async () => {
+  test('a removed machine disappears from the hub, and its open terminals with it', async () => {
     const mid = remote.daemon.config.machineId;
+    const created = await http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${mid}/sessions`, { body: { agentId: 'fixture', cwd: remote.workDir } });
+    const viewer = await TermClient.viaHub(hub.daemon, mid, created.body.id);
+    await viewer.waitFor('FIXTURE READY');
+
     const del = await http(hub.daemon, 'DELETE', `/api/machines/${mid}`);
     expect(del.status).toBe(204);
     expect(await machine(mid)).toBeUndefined();
+    // 4404: the page has nothing to come back to. The session goes on, on its machine, with nobody watching.
+    await eventually(() => viewer.closeCode === 4404, 5_000, 'the terminal of the removed machine closed');
+    await eventually(async () => (await getSession(remote.daemon, created.body.id)).clients === 0, 5_000, 'the hub left the session');
+    expect((await getSession(remote.daemon, created.body.id)).status).toBe('running');
     const local = await http(hub.daemon, 'DELETE', `/api/machines/${hub.daemon.config.machineId}`);
     expect(local.status).toBe(400);
+  });
+});
+
+describe('open terminals and the way to their machine', () => {
+  const view = async (hubD: TestDaemon, id: string) => (await http<HubState>(hubD.daemon, 'GET', '/api/state')).body.machines.find((m) => m.id === id);
+
+  test('changing how a machine is reached ends the terminals opened the old way; renaming it does not', async () => {
+    const hubD = await startTestDaemon();
+    // One machine, two ways to it: its own port and its Tailscale-facing listener.
+    const two = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    try {
+      const mid = two.daemon.config.machineId;
+      const code = encodePairingCode({ name: 'two-ways', host: '127.0.0.1', port: two.daemon.port, token: two.daemon.config.hostToken });
+      expect((await http(hubD.daemon, 'POST', '/api/machines', { body: { pairingCode: code } })).status).toBe(200);
+      await eventually(async () => (await view(hubD, mid))?.status === 'online', 10_000, 'machine online');
+      const created = await http<SessionInfo>(hubD.daemon, 'POST', `/api/machines/${mid}/sessions`, { body: { agentId: 'fixture', cwd: two.workDir } });
+      const viewer = await TermClient.viaHub(hubD.daemon, mid, created.body.id);
+      await viewer.waitFor('FIXTURE READY');
+
+      // Its name, and the address it already has: nothing about the way there changed.
+      const renamed = await http<MachineView>(hubD.daemon, 'PATCH', `/api/machines/${mid}`, { body: { name: 'renamed', host: '127.0.0.1', port: two.daemon.port } });
+      expect([renamed.status, renamed.body.name]).toEqual([200, 'renamed']);
+      viewer.type('echo still-here\r');
+      await viewer.waitFor('ECHO still-here');
+      expect(viewer.closeCode).toBeUndefined();
+
+      const moved = await http<MachineView>(hubD.daemon, 'PATCH', `/api/machines/${mid}`, { body: { port: two.daemon.remoteListenerPort } });
+      expect([moved.status, moved.body.port]).toEqual([200, two.daemon.remoteListenerPort]);
+      // 4502: the page opens it again by itself, the new way.
+      await eventually(() => viewer.closeCode === 4502, 5_000, 'the terminal opened the old way closed');
+      const again = await TermClient.viaHub(hubD.daemon, mid, created.body.id);
+      again.type('echo the-new-way\r');
+      await again.waitFor('ECHO the-new-way');
+      again.close();
+    } finally {
+      await hubD.cleanup();
+      await two.cleanup();
+    }
+  });
+
+  test('a machine that stops answering has its terminals closed, so that the page tries again', async () => {
+    const hubD = await startTestDaemon();
+    // Like a laptop that went to sleep: its connections stay open and nothing comes back on them.
+    const own = (await http<HostInfo>(hubD.daemon, 'GET', '/host/v1/info')).body;
+    const silent = await startStandInHost({ info: standInInfo(own, 'silent-machine'), pongs: false });
+    try {
+      const code = encodePairingCode({ name: 'silent', host: '127.0.0.1', port: silent.port, token: 'stand-in-token' });
+      expect((await http(hubD.daemon, 'POST', '/api/machines', { body: { pairingCode: code } })).status).toBe(200);
+      await eventually(async () => (await view(hubD, 'silent-machine'))?.status === 'online', 10_000, 'the stand-in online');
+      const viewer = await TermClient.viaHub(hubD.daemon, 'silent-machine', 'any-session');
+      // Nothing ends the terminal's own connection. The hub's link to the machine notices the
+      // silence at its second ping (one every 10 s), and the terminals follow it.
+      await eventually(() => viewer.closeCode === 4502, 30_000, 'the terminal of the silent machine closed');
+    } finally {
+      await hubD.cleanup();
+      await silent.close();
+    }
   });
 });
 
