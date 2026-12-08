@@ -17,3 +17,5 @@ review/add-a-pc.html
 review/screens/
 # The 2026-12-05 audit report lists weaknesses that are still open: it stays local
 review/audit-2026-12-05/
+# So does the 2026-12-08 review, for the same reason
+review/audit-2026-12-08/
