@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { encodePairingCode, type HubState, type MachineView } from '../../src/shared/protocol.ts';
+import { encodePairingCode, type HubEvent, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
 import { TermClient, createSession, eventually, http, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
@@ -508,5 +508,102 @@ describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
     await page.waitForSelector('.agent-chip[data-agent="fixture"][aria-checked="true"]');
     await page.keyboard.press('Escape');
     await page.waitForSelector('.modal', { state: 'detached' });
+  });
+
+  test('a session started here stays in its pane when news of another machine comes before its own', async () => {
+    const second = remote!;
+    const localId = ctx.daemon.config.machineId;
+    // The service tells a window of a machine's changes a moment after they happen. Here what it
+    // says about this computer waits from the moment the session is asked for, while news of the
+    // other machine goes through: the order a busy second machine gives now and then.
+    let holding = false;
+    const held: string[] = [];
+    let deliver = (_text: string): void => undefined;
+    await page.routeWebSocket(/\/api\/events/, (ws) => {
+      const server = ws.connectToServer();
+      ws.onMessage((m) => server.send(m));
+      deliver = (text) => ws.send(text);
+      server.onMessage((m) => {
+        const text = m.toString();
+        const event = JSON.parse(text) as HubEvent;
+        const aboutThisComputer = event.type === 'state' || (event.type === 'machine' && event.machine.id === localId);
+        if (holding && aboutThisComputer) held.push(text);
+        else ws.send(text);
+      });
+    });
+    await page.reload();
+    await page.waitForSelector('.app[data-ready="true"]');
+
+    await page.click('.tabbar button[aria-label="New session"]');
+    await page.waitForSelector('#ns-machine');
+    await page.selectOption('#ns-machine', localId);
+    await page.click('.agent-chip[data-agent="fixture"]');
+    const name = page.locator('.modal input[placeholder^="Fixture TUI"]');
+    if (!(await name.isVisible())) await page.click('.modal button.disclosure');
+    await name.fill('started-here');
+    await page.fill('#ns-folder', ctx.workDir);
+    holding = true;
+    const [answer] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === `/api/machines/${localId}/sessions`),
+      page.click('[data-testid="start-session"]'),
+    ]);
+    const made = (await answer.json()) as SessionInfo;
+    expect(made.name).toBe('started-here');
+
+    // News of the other machine: someone started a session there. The window shows it...
+    await createSession(second.daemon, { agentId: 'fixture', cwd: second.workDir, name: 'started-elsewhere' });
+    await page.waitForSelector('[data-testid="panel-left"] >> text=started-elsewhere');
+    // ...and the session started here is still in its pane, by its name.
+    expect(await page.locator('.pane-header .pane-title', { hasText: 'started-here' }).count()).toBe(1);
+
+    // This computer's news arrives: nothing changes for the pane, and its terminal is live.
+    holding = false;
+    for (const text of held.splice(0)) deliver(text);
+    await eventually(
+      async () => (await terminals()).some((t) => t.key === `${localId}/${made.id}` && t.state === 'live' && t.text.includes('FIXTURE READY')),
+      20_000,
+      'terminal of the session started here live',
+    );
+    expect(await page.locator('.pane-header .pane-title', { hasText: 'started-here' }).count()).toBe(1);
+  });
+
+  test('whatever the browser kept as recent folders, New session opens', async () => {
+    const localId = ctx.daemon.config.machineId;
+    const remoteId = remote!.daemon.config.machineId;
+    const errors: string[] = [];
+    const onError = (e: Error): void => void errors.push(e.message);
+    page.on('pageerror', onError);
+    // [what is kept for a machine, the folder the dialog starts with, the recent folders it offers]
+    const cases: [unknown, string, string[]][] = [
+      ['C:\\not-a-list', os.homedir(), []],
+      [[7, null, ctx.workDir, { folder: 'x' }], ctx.workDir, [ctx.workDir]],
+      [{ 0: ctx.workDir }, os.homedir(), []],
+    ];
+    const open = async (kept: string): Promise<void> => {
+      await page.evaluate((value) => localStorage.setItem('asterism.recentFolders.v1', value), kept);
+      await page.click('.tabbar button[aria-label="New session"]');
+      // A page that ended shows nothing: no need to wait long for it.
+      await page.waitForSelector('#ns-machine', { timeout: 10_000 });
+      await page.selectOption('#ns-machine', remoteId);
+      await page.selectOption('#ns-machine', localId);
+    };
+    const close = async (): Promise<void> => {
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('.modal', { state: 'detached' });
+    };
+    for (const [kept, folder, offered] of cases) {
+      await open(JSON.stringify({ [localId]: kept, [remoteId]: kept }));
+      await eventually(async () => (await page.inputValue('#ns-folder')) === folder, 5_000, `folder with ${JSON.stringify(kept)} kept`);
+      expect(await page.locator('.modal .chips.recent .chip').count()).toBe(offered.length);
+      await close();
+    }
+    // Not even a list of machines.
+    for (const kept of ['[1, 2]', '"text"', 'null', '{ not json']) {
+      await open(kept);
+      await eventually(async () => (await page.inputValue('#ns-folder')) === os.homedir(), 5_000, `folder with ${kept} kept`);
+      await close();
+    }
+    expect(errors).toEqual([]);
+    page.off('pageerror', onError);
   });
 });

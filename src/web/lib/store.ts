@@ -949,6 +949,7 @@ export function zoomTerminal(delta: number): void {
 export async function createSession(machineId: string, req: CreateSessionRequest, open: boolean, target?: NewSessionTarget): Promise<SessionInfo> {
   const info = await api.createSession(machineId, req);
   const ref = { machineId, sessionId: info.id };
+  learnSession(machineId, info);
   rememberFolder(machineId, req.cwd);
   if (open) {
     if (target?.kind === 'pane') {
@@ -961,6 +962,19 @@ export async function createSession(machineId: string, req: CreateSessionRequest
     toast({ kind: 'success', title: `${info.name} is running`, text: 'It keeps running in the background.', action: { label: 'Open', run: () => openSession(ref) } });
   }
   return info;
+}
+
+/**
+ * A session this window has just made is known here at once. The service tells of it a moment
+ * later (it gathers a machine's changes for 40 ms), and news of another machine that came first
+ * would find a pane showing a session nobody had heard of, and empty it.
+ */
+function learnSession(machineId: string, info: SessionInfo): void {
+  const before = get().machines;
+  if (sessionByRef({ machineId, sessionId: info.id }, before)) return;
+  set({ machines: before.map((m) => (m.id === machineId ? { ...m, sessions: [...m.sessions, info] } : m)) });
+  if (baselineSeen) recordActivity(before, get().machines);
+  afterMachinesChanged();
 }
 
 /** Launch a stopped session again: `resume` its conversation, start a `new` one, or (shells) restart. */
@@ -1206,13 +1220,27 @@ export async function reconnectMachine(id: string): Promise<void> {
 
 const RECENT_KEY = 'asterism.recentFolders.v1';
 
-export function recentFolders(machineId: string): string[] {
+/**
+ * The folders used last on each machine, as this browser kept them. Only lists of text count:
+ * anything else found under the key (an older shape, an edit by hand) is nothing, because the
+ * New session dialog draws what this returns and a value of another kind would end the page.
+ */
+function readRecentFolders(): Record<string, string[]> {
   try {
-    const all = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '{}') as Record<string, string[]>;
-    return all[machineId] ?? [];
+    const all: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '{}');
+    if (!all || typeof all !== 'object' || Array.isArray(all)) return {};
+    return Object.fromEntries(
+      Object.entries(all)
+        .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
+        .map(([machineId, folders]) => [machineId, folders.filter((p): p is string => typeof p === 'string' && p !== '')]),
+    );
   } catch {
-    return [];
+    return {};
   }
+}
+
+export function recentFolders(machineId: string): string[] {
+  return readRecentFolders()[machineId] ?? [];
 }
 
 // The New session dialog starts with the agent and machine used last time, and with
@@ -1248,7 +1276,7 @@ export function saveNewSessionPrefs(patch: NewSessionPrefs): void {
 
 function rememberFolder(machineId: string, cwd: string): void {
   try {
-    const all = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '{}') as Record<string, string[]>;
+    const all = readRecentFolders();
     all[machineId] = [cwd, ...(all[machineId] ?? []).filter((p) => p.toLowerCase() !== cwd.toLowerCase())].slice(0, 8);
     localStorage.setItem(RECENT_KEY, JSON.stringify(all));
   } catch {
