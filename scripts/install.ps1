@@ -51,6 +51,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# A folder given relative to where this is run from is that folder, also for the programs started below.
+$InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
 $src = $PSScriptRoot
 $dataDir = if ($env:ASTERISM_HOME) { $env:ASTERISM_HOME } else { Join-Path $env:LOCALAPPDATA 'Asterism' }
 # Named for this account, so that every account on the PC can install its own.
@@ -98,6 +100,51 @@ function Get-PathWithCommand([string]$path, [string]$installDir) {
   if (-not $hasBin) { $kept += $bin }
   return $kept -join ';'
 }
+# The user PATH as the registry holds it, and the kind of value it is. Not through
+# [Environment]::GetEnvironmentVariable and SetEnvironmentVariable: the first gives the text with
+# every %NAME% already replaced, the second saves it as plain text (REG_SZ). Writing back what was
+# read that way freezes %USERPROFILE%\tools and the like at today's value, for every program of
+# this account. So the entry is read as it is written, and saved with the kind it had.
+function Get-UserPath([string]$key = 'HKCU:\Environment') {
+  $k = Get-Item -LiteralPath $key
+  $name = @($k.GetValueNames()) | Where-Object { $_ -ieq 'Path' } | Select-Object -First 1
+  # None yet: the kind Windows itself gives it.
+  if (-not $name) { return [pscustomobject]@{ Text = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString } }
+  return [pscustomobject]@{
+    Text = [string]$k.GetValue($name, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    Kind = $k.GetValueKind($name)
+  }
+}
+function Set-UserPath([string]$text, [Microsoft.Win32.RegistryValueKind]$kind, [string]$key = 'HKCU:\Environment') {
+  if ($kind -ne 'String' -and $kind -ne 'ExpandString') { throw "The user PATH is stored as $kind, not as text: it was left as it is." }
+  Set-ItemProperty -LiteralPath $key -Name 'Path' -Value $text -Type $kind
+}
+# Tells the programs that are running (Explorer, and so the terminals opened from now on) that
+# the environment changed. SetEnvironmentVariable does that at every call; asked to remove a
+# variable that does not exist, it changes nothing else.
+function Send-EnvironmentChanged {
+  [Environment]::SetEnvironmentVariable("AsterismInstall$PID", $null, 'User')
+}
+# Runs a program and shows nothing of what it prints. Windows PowerShell 5.1 turns what a program
+# writes to stderr into an error as soon as it is redirected, and with $ErrorActionPreference
+# 'Stop' that error ends the script: the preference is 'Continue' for the length of the call.
+function Invoke-Quietly([string]$program, [string[]]$arguments) {
+  $ErrorActionPreference = 'Continue'
+  & $program @arguments 2>&1 | Out-Null
+}
+# Was this process started, however many steps back, by the process with that id? Windows keeps
+# the id of a parent that has ended and may give it to a new process: a "parent" that started
+# after its child is not its parent.
+function Test-StartedBy([int]$ancestor, [int]$from = $PID) {
+  $child = Get-CimInstance Win32_Process -Filter "ProcessId = $from" -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 64 -and $child; $i++) {
+    $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($child.ParentProcessId)" -ErrorAction SilentlyContinue
+    if (-not $parent -or $parent.CreationDate -gt $child.CreationDate) { return $false }
+    if ($parent.ProcessId -eq $ancestor) { return $true }
+    $child = $parent
+  }
+  return $false
+}
 # This account's firewall rules: the ones for its own node.exe, whatever their name.
 function Get-OwnFirewallRules {
   @(Get-NetFirewallApplicationFilter -Program $node -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue)
@@ -123,7 +170,11 @@ foreach ($p in 'runtime\node.exe', 'app\dist\daemon\main.js', 'asterism.cmd', 'b
   if (-not (Test-Path (Join-Path $src $p))) { throw "Run install.ps1 from the extracted release folder ($p is missing)." }
 }
 if ($Hub -and $LocalOnly) { throw '-Hub needs remote access over Tailscale; it cannot be combined with -LocalOnly.' }
-# Both would fail halfway through, after the service was stopped, so refuse before changing anything.
+if ($Port -ne 0 -and ($Port -lt 1024 -or $Port -gt 65534)) { throw '-Port must be between 1024 and 65534 (the next port is used for previews). Nothing was changed.' }
+# These would fail halfway through, after the service was stopped, so refuse before changing anything.
+if ((Test-Path $cfgPath) -and -not (Read-Config)) {
+  throw "$cfgPath cannot be read as JSON. It holds this PC's identity and tokens: correct it, or move it away to start with new ones, then run install.ps1 again. Nothing was changed."
+}
 if ([IO.Path]::GetFullPath($src).TrimEnd('\') -ieq [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')) {
   throw "Run install.ps1 from the extracted release folder, not from the installed copy in $InstallDir. Nothing was changed."
 }
@@ -148,7 +199,7 @@ if ($oldTask -or (Test-Path $oldInstall)) {
   Step 'Replacing Agent Control Center (the former name)'
   $oldNode = Join-Path $oldInstall 'runtime\node.exe'
   $oldMain = Join-Path $oldInstall 'app\dist\daemon\main.js'
-  if ((Test-Path $oldNode) -and (Test-Path $oldMain)) { & $oldNode $oldMain stop 2>&1 | Out-Null }
+  if ((Test-Path $oldNode) -and (Test-Path $oldMain)) { Invoke-Quietly $oldNode @($oldMain, 'stop') }
   if ($oldTask) {
     $oldTask | Stop-ScheduledTask -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName 'Agent Control Center' -Confirm:$false
@@ -163,9 +214,10 @@ if ($oldTask -or (Test-Path $oldInstall)) {
   } while ((Get-Date) -lt $deadline)
   if ($left) { $left | Stop-Process -Force; $left | ForEach-Object { $_.WaitForExit(10000) | Out-Null } }
   Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Agent Control Center.lnk') -ErrorAction SilentlyContinue
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if ($userPath -and (($userPath -split ';') -contains $oldInstall)) {
-    [Environment]::SetEnvironmentVariable('Path', ((($userPath -split ';') | Where-Object { $_ -and ($_ -ne $oldInstall) }) -join ';'), 'User')
+  $userPath = Get-UserPath
+  if (($userPath.Text -split ';') -contains $oldInstall) {
+    Set-UserPath ((($userPath.Text -split ';') | Where-Object { $_ -and ($_ -ne $oldInstall) }) -join ';') $userPath.Kind
+    Send-EnvironmentChanged
   }
   # Same machine identity, tokens and paired machines under the new name.
   if ((Test-Path $oldData) -and -not (Test-Path $dataDir)) {
@@ -185,12 +237,17 @@ if (Test-ForeignService $newPort) {
   throw "Port $newPort is used by an Asterism that is not this account's, most likely another Windows account's signed in on this PC. One account at a time can use a port: sign that account out and run install.ps1 again, or give this account its own port (install.ps1 -Port $other). Nothing was changed."
 }
 if ((Test-Daemon $currentPort) -and -not (Test-ForeignService $currentPort)) {
+  # Run from a session of the service it updates, this installer would end with it, halfway.
+  $running = Get-NetTCPConnection -LocalPort $currentPort -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($running -and (Test-StartedBy $running.OwningProcess)) {
+    throw 'This runs inside a session of Asterism, which the update stops, and this installer with it. Run it from a terminal that Asterism did not open (PowerShell from the Start menu). Nothing was changed.'
+  }
   if (-not $Force) {
     $answer = Read-Host 'Asterism is running. Updating restarts it and ends the sessions running on this PC. Continue? [y/N]'
     if ($answer -notmatch '^(y|yes|s|si)$') { throw 'Cancelled; nothing was changed.' }
   }
   Step 'Stopping the running service'
-  if ((Test-Path $node) -and (Test-Path $main)) { & $node $main stop 2>&1 | Out-Null }
+  if ((Test-Path $node) -and (Test-Path $main)) { Invoke-Quietly $node @($main, 'stop') }
   # Stopping ends every session first, which takes up to ~20 s when a program is slow to close.
   $deadline = (Get-Date).AddSeconds(30)
   while ((Test-Daemon $currentPort) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
@@ -242,11 +299,11 @@ Info "Data and logs: $dataDir"
 Info "Port: $port; remote access over Tailscale: $(if ($cfg.bindTailscale) { 'on' } else { 'off' })"
 
 if (-not $NoPath) {
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if (-not $userPath) { $userPath = '' }
-  $newPath = Get-PathWithCommand $userPath $InstallDir
-  if ($newPath -cne $userPath) {
-    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+  $userPath = Get-UserPath
+  $newPath = Get-PathWithCommand $userPath.Text $InstallDir
+  if ($newPath -cne $userPath.Text) {
+    Set-UserPath $newPath $userPath.Kind
+    Send-EnvironmentChanged
     Info "Added $(Join-Path $InstallDir 'bin') to your PATH (new terminals can run 'asterism')"
   }
 }

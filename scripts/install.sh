@@ -65,7 +65,7 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$PORT" ]; then
   case "$PORT" in *[!0-9]* | "") die "--port needs a number" ;; esac
-  [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65535 ] || die "--port must be between 1024 and 65535"
+  [ "$PORT" -ge 1024 ] && [ "$PORT" -le 65534 ] || die "--port must be between 1024 and 65534 (the next port is used for previews)"
 fi
 [ -n "$HUB" ] && [ "$LOCAL_ONLY" -eq 1 ] && die "--hub needs remote access over Tailscale; it cannot be combined with --local-only"
 
