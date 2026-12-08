@@ -268,7 +268,10 @@ One of your agents can ask about the other sessions, and manage them if you allo
   `claude.cmd`) is started through `cmd.exe`, which reads the command line before the
   program does: `quoteBatchArg` doubles quotes and takes the meaning out of `%`, `cmd.exe`
   runs with `/v:OFF`, and a line break is refused, so the message arrives as written and
-  nothing in it runs. The arguments typed in **New session** go the same way.
+  nothing in it runs. The arguments typed in **New session** go the same way. `cmd.exe`
+  also looks in the session's folder first for the `node` that npm's batch file runs, so
+  `Session.start` launches no batch file in a folder that holds `node` with an extension
+  of `PATHEXT` but `.js` (`batchLaunchProblem`): every launch, Resume and Restart too.
 - **Changes are known at once.** After a call that changes a session, the hub puts the
   machine's answer into its own state (`MachineLink.remember`) without waiting for the
   machine's event, so the next `list_sessions` already shows it.

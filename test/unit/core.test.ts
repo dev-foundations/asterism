@@ -6,7 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { decodePairingCode, encodePairingCode } from '../../src/shared/protocol.ts';
-import { buildLaunch, quoteBatchArg, resolveExecutable } from '../../src/daemon/agents.ts';
+import { batchLaunchProblem, buildLaunch, quoteBatchArg, resolveExecutable } from '../../src/daemon/agents.ts';
 import { loadConfig, writeJsonAtomic } from '../../src/daemon/config.ts';
 import { composeEnv, isScrubbed } from '../../src/daemon/env.ts';
 import { errorMessageOf, safeEqual } from '../../src/daemon/http.ts';
@@ -451,6 +451,30 @@ describe('command resolution', () => {
     expect(shim.args).toBe('/d /e:ON /v:OFF /s /c "C:\\npm\\claude.cmd --model "a b""');
     const exe = buildLaunch('C:\\bin\\codex.exe', ['--x'], {}, 'win32');
     expect(exe).toEqual({ file: 'C:\\bin\\codex.exe', args: ['--x'] });
+  });
+
+  test('a batch file is not launched in a folder with a node program of its own, which cmd.exe would find first', () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-node-in-folder-'));
+    try {
+      const shim = buildLaunch('C:\\npm\\claude.cmd', [], {}, 'win32');
+      const env = { PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.JS' };
+      const problem = () => batchLaunchProblem(shim, folder, env, 'Claude Code');
+      expect(problem()).toBeUndefined();
+      // npm's batch file takes .JS out of PATHEXT, and cmd.exe does not run a folder.
+      fs.writeFileSync(path.join(folder, 'node.js'), '');
+      fs.mkdirSync(path.join(folder, 'node.exe'));
+      expect(problem()).toBeUndefined();
+      fs.writeFileSync(path.join(folder, 'node.vbs'), '');
+      expect(problem()).toBe('node.vbs in this folder would run in place of Node: Claude Code is a batch file, which looks for Node in this folder before anywhere else. Move or rename node.vbs, or start Claude Code in another folder');
+      // Without PATHEXT, cmd.exe's own list; first in its order.
+      fs.writeFileSync(path.join(folder, 'node.cmd'), '');
+      fs.writeFileSync(path.join(folder, 'node.com'), '');
+      expect(batchLaunchProblem(shim, folder, {}, 'Codex CLI')).toMatch(/^node\.com in this folder /);
+      // A program started directly looks nowhere but where it is.
+      expect(batchLaunchProblem(buildLaunch('C:\\bin\\codex.exe', [], {}, 'win32'), folder, env, 'Codex CLI')).toBeUndefined();
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test('an argument for a batch file is quoted for cmd.exe, which reads it first', () => {

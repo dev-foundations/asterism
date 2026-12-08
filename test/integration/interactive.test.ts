@@ -302,6 +302,40 @@ describe('interactive sessions', () => {
     }
   });
 
+  // An agent npm installed is a batch file that runs node by name, and cmd.exe looks in the folder first.
+  test.runIf(process.platform === 'win32')('a batch-file agent is not started in a folder that holds a node program of its own', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
+    // npm's own shim, down to what matters here: node by name, and .JS out of PATHEXT.
+    const shim = path.join(home, 'npmlike.cmd');
+    fs.writeFileSync(shim, '@ECHO off\r\nSETLOCAL\r\nSET "_prog=node"\r\nSET PATHEXT=%PATHEXT:;.JS;=;%\r\n"%_prog%" "%~dp0\\cli.js" %*\r\n');
+    const own = await startTestDaemon({ home, agents: [{ id: 'npmlike', name: 'Npm-like', kind: 'agent', command: shim }] });
+    try {
+      // A repository just cloned, with a node.cmd of its own.
+      const repo = path.join(own.workDir, 'cloned');
+      fs.mkdirSync(repo);
+      const ran = path.join(home, 'the-planted-node-ran.txt');
+      fs.writeFileSync(path.join(repo, 'node.cmd'), `@echo planted> "${ran}"\r\n`);
+      const s = await http<SessionInfo>(own.daemon, 'POST', '/host/v1/sessions', { body: { agentId: 'npmlike', cwd: repo } });
+      // A launch that went ahead has run the planted file by now.
+      await sleep(1_500);
+      expect(fs.existsSync(ran)).toBe(false);
+      expect([s.status, s.body.status]).toEqual([200, 'exited']);
+      expect(s.body.exitReason).toBe(
+        'Failed to start: node.cmd in this folder would run in place of Node: Npm-like is a batch file, which looks for Node in this folder before anywhere else. Move or rename node.cmd, or start Npm-like in another folder',
+      );
+      // Resume and Restart go the same way.
+      for (const mode of ['resume', 'restart']) {
+        const again = await http<SessionInfo>(own.daemon, 'POST', `/host/v1/sessions/${s.body.id}/restart`, { body: { mode } });
+        expect([again.status, again.body.status], mode).toEqual([200, 'exited']);
+        expect(again.body.exitReason, mode).toMatch(/^Failed to start: node\.cmd in this folder would run in place of Node/);
+      }
+      await sleep(1_000);
+      expect(fs.existsSync(ran)).toBe(false);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
   test.skipIf(process.platform === 'win32')('a POSIX shell runs interactively: prompt, command, result', async () => {
     const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
     const c = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });

@@ -10,7 +10,7 @@ import type { Terminal as HeadlessTerminal } from '@xterm/headless';
 import nodePty from 'node-pty';
 import type { IPty } from 'node-pty';
 import type { AgentKind, AttachServerMessage, ResumeMode, SessionActivity, SessionInfo, SessionStatus } from '../shared/protocol.ts';
-import type { LaunchSpec } from './agents.ts';
+import { batchLaunchProblem, type LaunchSpec } from './agents.ts';
 import type { Env } from './env.ts';
 import type { Logger } from './logger.ts';
 
@@ -399,6 +399,9 @@ export class Session extends EventEmitter<SessionEvents> {
     this.enterTimes.length = 0;
     let p: IPty;
     try {
+      // Every launch comes here: a new session, Resume, Restart, and the agent's list after a failed resume.
+      const problem = batchLaunchProblem(launch, this.meta.cwd, env, this.meta.agentName);
+      if (problem) throw new Error(problem);
       p = nodePty.spawn(launch.file, launch.args, {
         name: 'xterm-256color',
         cols: this.cols,
