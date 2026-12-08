@@ -403,10 +403,10 @@ args = ["mcp"]
 default_tools_approval_mode = "writes"    # ask before the tools that are not read-only
 ```
 
-On Windows, write `asterism.cmd` and not `asterism`: the install folder also holds the
-desktop window, `Asterism.exe`, and Windows starts that one for the bare name. If an agent
-cannot start it that way, give it `cmd` as the command with the arguments
-`/c asterism.cmd mcp`, or the full path, `%LOCALAPPDATA%\Programs\Asterism\asterism.cmd`.
+On Windows, write `asterism.cmd` and not `asterism`: not every agent finds a `.cmd` by its
+bare name, as a terminal does. If an agent cannot start it that way, give it `cmd` as the
+command with the arguments `/c asterism.cmd mcp`, or the full path,
+`%LOCALAPPDATA%\Programs\Asterism\asterism.cmd`.
 `claude mcp list` says whether it connects. Any other MCP client that starts a program
 and talks to it over standard input and output works the same way. (Checked with Claude
 Code 2.1 on Windows. Codex 0.174 accepts the command and the settings above; a Codex
@@ -477,7 +477,10 @@ running service first; sessions on that PC end and show as stopped. **Resume** c
 each Claude Code or Codex conversation (sessions started before 0.7.0 open the agent's
 list instead). Settings, tokens and paired machines are kept. Updating from 0.8.0 or
 earlier renames the sign-in task from **Asterism** to **Asterism (*your account*)**; the
-firewall rule is kept under its old name, so there is no administrator prompt.
+firewall rule is kept under its old name, so there is no administrator prompt. Updating
+from 0.8.1 or earlier also moves the `asterism` command on your PATH to a folder of its
+own (`bin` in the program folder): before, `asterism` in a terminal started the desktop
+window instead of the command. Open a new terminal after the update.
 
 Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 `install.ps1` the same way: it removes the old service, sign-in task, Start menu entry,
@@ -570,7 +573,8 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 | On Linux, the service stays stopped and `journalctl --user -u asterism` ends with **Start request repeated too quickly** | It failed to start 5 times in a minute, so systemd stopped trying; the lines before, and `daemon.log`, say why (often a hand edit that broke `config.json`, or another program on the port). Fix that, then `asterism start`, which clears the failed state first. `systemctl --user start asterism` alone is refused for the rest of that minute: run `systemctl --user reset-failed asterism` before it |
 | On Linux, `systemctl --user` says **Failed to connect to bus** | The shell came from `su` or `sudo -u`, which start no user session. Log in over SSH as that user instead. The `asterism` command finds the service by itself while the service runs |
 | On Linux, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new SSH login does (`~/.profile`, `~/.bashrc`). Check `command -v claude` in a *new* SSH session. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, `/usr/local/bin`) |
-| On Windows, an agent says the `asterism` tools **failed to connect** | It was given `asterism` as the command, which starts the desktop window. Register `asterism.cmd` instead (*The orchestrator*, step 3) |
+| On Windows, `asterism status` (or any other command) opens the Asterism window and prints nothing | Up to 0.8.1 the installer put the program folder on your PATH, and there Windows starts `Asterism.exe` before `asterism.cmd`. From 0.9.0 the command has a folder of its own on the PATH (`bin`): update, then open a new terminal. On an older install, type `asterism.cmd status` |
+| On Windows, an agent says the `asterism` tools **failed to connect** | It was given `asterism` as the command. Not every agent finds `asterism.cmd` by that name, and in a session started before the update to 0.9.0 the name still starts the desktop window. Register `asterism.cmd` instead (*The orchestrator*, step 3) |
 | An agent's Asterism tool answers **The orchestrator is turned off on this computer** | Add the `orchestrator` block to `config.json` on the PC you work from (*The orchestrator*, step 1). No restart is needed. If it is there, check that the file is valid JSON and that the level is `read` or `manage` |
 | An agent's Asterism tool answers **Asterism is not running on this computer** | The agent runs on a computer, or under an account, whose Asterism service is stopped: `asterism start` there. The tools belong on the PC you work from |
 | Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`; on Linux, `~/.local/share/asterism/logs/daemon.log`, and crashes in `journalctl --user -u asterism`). Never contains terminal content or tokens |

@@ -32,7 +32,7 @@
 .PARAMETER NoShortcuts
   Do not create the Start menu entry.
 .PARAMETER NoPath
-  Do not add the program folder (the `asterism` command) to your PATH.
+  Do not add the `asterism` command (the bin folder in the program folder) to your PATH.
 .PARAMETER Force
   Do not ask before stopping a running service during an update.
 #>
@@ -84,6 +84,20 @@ function Get-OwnTasks {
       $id -and ($id -ieq $env:USERNAME -or $id -ieq "$env:USERDOMAIN\$env:USERNAME" -or $id -ieq $me.User.Value)
     })
 }
+# The user PATH with the `asterism` command on it: <InstallDir>\bin is added, and <InstallDir>
+# itself, which 0.8.1 and earlier put there, is taken off. That folder also holds Asterism.exe,
+# and Windows starts an .exe before a .cmd of the same name: `asterism status` opened the window.
+# The other entries keep their order and spelling.
+function Get-PathWithCommand([string]$path, [string]$installDir) {
+  $root = $installDir.TrimEnd('\')
+  $bin = "$root\bin"
+  $entries = @(($path -split ';') | Where-Object { $_ })
+  $kept = @($entries | Where-Object { $_.TrimEnd('\') -ine $root })
+  $hasBin = @($kept | Where-Object { $_.TrimEnd('\') -ieq $bin }).Count -gt 0
+  if ($hasBin -and $kept.Count -eq $entries.Count) { return $path } # as it should be: not a character changes
+  if (-not $hasBin) { $kept += $bin }
+  return $kept -join ';'
+}
 # This account's firewall rules: the ones for its own node.exe, whatever their name.
 function Get-OwnFirewallRules {
   @(Get-NetFirewallApplicationFilter -Program $node -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue)
@@ -105,7 +119,7 @@ function Test-ForeignService([int]$p) {
 if (-not [Environment]::Is64BitOperatingSystem) { throw '64-bit Windows is required.' }
 $build = [Environment]::OSVersion.Version.Build
 if ($build -lt 17763) { throw "Windows 10 version 1809 (build 17763) or later is required for ConPTY; this PC runs build $build." }
-foreach ($p in 'runtime\node.exe', 'app\dist\daemon\main.js', 'asterism.cmd') {
+foreach ($p in 'runtime\node.exe', 'app\dist\daemon\main.js', 'asterism.cmd', 'bin\asterism.cmd') {
   if (-not (Test-Path (Join-Path $src $p))) { throw "Run install.ps1 from the extracted release folder ($p is missing)." }
 }
 if ($Hub -and $LocalOnly) { throw '-Hub needs remote access over Tailscale; it cannot be combined with -LocalOnly.' }
@@ -198,7 +212,7 @@ Get-OwnTasks | Stop-ScheduledTask -ErrorAction SilentlyContinue
 # ------------------------------------------------------------------ files
 Step "Installing to $InstallDir"
 New-Item -ItemType Directory -Force $InstallDir | Out-Null
-foreach ($dir in 'app', 'runtime', 'docs') {
+foreach ($dir in 'app', 'runtime', 'docs', 'bin') {
   if (Test-Path (Join-Path $src $dir)) {
     robocopy (Join-Path $src $dir) (Join-Path $InstallDir $dir) /MIR /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Copying $dir failed (robocopy exit code $LASTEXITCODE)" }
@@ -230,9 +244,10 @@ Info "Port: $port; remote access over Tailscale: $(if ($cfg.bindTailscale) { 'on
 if (-not $NoPath) {
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not $userPath) { $userPath = '' }
-  if (($userPath -split ';') -notcontains $InstallDir) {
-    [Environment]::SetEnvironmentVariable('Path', (($userPath.TrimEnd(';') + ';' + $InstallDir).TrimStart(';')), 'User')
-    Info "Added $InstallDir to your PATH (new terminals can run 'asterism')"
+  $newPath = Get-PathWithCommand $userPath $InstallDir
+  if ($newPath -cne $userPath) {
+    [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+    Info "Added $(Join-Path $InstallDir 'bin') to your PATH (new terminals can run 'asterism')"
   }
 }
 

@@ -103,6 +103,10 @@ Copy-Item (Join-Path $extract 'LICENSE') (Join-Path $stage 'runtime\LICENSE.node
 
 Step "Adding launchers, installer and docs"
 Set-Content (Join-Path $stage 'asterism.cmd') "@`"%~dp0runtime\node.exe`" `"%~dp0app\dist\daemon\main.js`" %*`r`n" -Encoding ascii -NoNewline
+# The same command in a folder of its own, which is the one install.ps1 puts on the PATH: beside
+# Asterism.exe, Windows starts the window for the name `asterism` (.exe comes before .cmd).
+New-Item -ItemType Directory -Force (Join-Path $stage 'bin') | Out-Null
+Set-Content (Join-Path $stage 'bin\asterism.cmd') "@`"%~dp0..\runtime\node.exe`" `"%~dp0..\app\dist\daemon\main.js`" %*`r`n" -Encoding ascii -NoNewline
 Copy-Item (Join-Path $PSScriptRoot 'install.ps1') $stage
 Copy-Item (Join-Path $PSScriptRoot 'uninstall.ps1') $stage
 New-Item -ItemType Directory -Force (Join-Path $stage 'docs') | Out-Null
@@ -116,6 +120,11 @@ if ($desktopExe) { Copy-Item $desktopExe $stage }
 Step "Smoke-checking the staged runtime"
 $v = & (Join-Path $stage 'runtime\node.exe') (Join-Path $stage 'app\dist\daemon\main.js') version
 if ($v -ne $version) { throw "Staged daemon reported version '$v', expected '$version'" }
+# And through both launchers, as a terminal runs it.
+foreach ($launcher in 'asterism.cmd', 'bin\asterism.cmd') {
+  $v = & (Join-Path $stage $launcher) version
+  if ($v -ne $version) { throw "$launcher reported version '$v', expected '$version'" }
+}
 # require('node-pty') alone loads no native code on Windows: load both modules and run a real console.
 $smoke = Join-Path ([IO.Path]::GetTempPath()) "asterism-pty-smoke-$PID.cjs"
 Set-Content $smoke -Encoding ascii -Value @'

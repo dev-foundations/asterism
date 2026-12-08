@@ -20,6 +20,16 @@ $main = Join-Path $InstallDir 'app\dist\daemon\main.js'
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 
 function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
+# The user PATH without this install's folders: <InstallDir>\bin (the `asterism` command) and
+# <InstallDir> itself, which 0.8.1 and earlier put there. The other entries keep their order and
+# spelling.
+function Get-PathWithoutCommand([string]$path, [string]$installDir) {
+  $root = $installDir.TrimEnd('\')
+  $entries = @(($path -split ';') | Where-Object { $_ })
+  $kept = @($entries | Where-Object { ($_.TrimEnd('\') -ine $root) -and ($_.TrimEnd('\') -ine "$root\bin") })
+  if ($kept.Count -eq $entries.Count) { return $path } # nothing of ours on it: not a character changes
+  return $kept -join ';'
+}
 # This account's sign-in tasks: the one named for it, and one from 0.8.0 or earlier ('Asterism')
 # that runs as this account. Another account's task is left alone.
 function Get-OwnTasks {
@@ -56,8 +66,8 @@ Step 'Removing the Start menu entry and PATH entry'
 Remove-Item (Join-Path ([Environment]::GetFolderPath('Programs')) 'Asterism.lnk') -ErrorAction SilentlyContinue
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if ($userPath) {
-  $kept = ($userPath -split ';') | Where-Object { $_ -and ($_ -ne $InstallDir) }
-  [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+  $newPath = Get-PathWithoutCommand $userPath $InstallDir
+  if ($newPath -cne $userPath) { [Environment]::SetEnvironmentVariable('Path', $newPath, 'User') }
 }
 
 Step "Removing $InstallDir"

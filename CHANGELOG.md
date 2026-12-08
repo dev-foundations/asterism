@@ -42,6 +42,13 @@
   followed the quote could run as a command of its own; `%NAME%` was replaced by that
   variable's value. Arguments are now quoted for `cmd.exe` itself. One with a line break,
   which `cmd.exe` would cut, is refused with a message that says so.
+- Fix, on Windows: **`asterism` in a terminal runs the command, not the window.** The
+  installer put the program folder on your PATH, and that folder holds both `asterism.cmd`
+  and the desktop window, `Asterism.exe`. Windows starts an `.exe` before a `.cmd` of the
+  same name, so `asterism status`, `asterism pair` and the others opened the window and
+  printed nothing. The command now has a folder of its own, `bin` in the program folder,
+  and that is the one on your PATH: updating replaces the old entry, uninstalling removes
+  either. Open a new terminal after the update.
 
 ## 0.8.1 — 2026-12-07
 
