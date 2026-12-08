@@ -1,7 +1,6 @@
 import { folderName, sessionTone as toneOf, type MachineView, type SessionInfo, type SessionTone } from '../../shared/protocol.ts';
 
 export { folderName };
-export type { SessionTone };
 
 /**
  * "C:\Users\me\…\work\WinStudio", "/Users/…/work/site": keep the drive (or the first

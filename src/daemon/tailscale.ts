@@ -157,7 +157,6 @@ export function parseStatus(raw: RawStatus): TailscaleStatus {
     os: p.OS,
     online: !!p.Online,
     lastSeen: p.LastSeen,
-    self: false,
   }));
   peers.sort((a, b) => Number(b.online) - Number(a.online) || a.hostName.localeCompare(b.hostName));
   return { self, peers };

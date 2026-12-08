@@ -9,6 +9,8 @@
     "types": ["node"],
     "strict": true,
     "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,

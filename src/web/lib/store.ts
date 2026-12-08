@@ -60,7 +60,6 @@ export interface ActivityItem {
   text: string;
   detail?: string;
   ref?: SessionRef;
-  machineId?: string;
 }
 
 export interface Toast {
@@ -470,14 +469,14 @@ function recordActivity(prev: MachineView[], next: MachineView[]): void {
   for (const m of next) {
     const p = prevById.get(m.id);
     if (!p) {
-      found.push({ tone: 'success', text: `${m.name} added`, machineId: m.id });
+      found.push({ tone: 'success', text: `${m.name} added` });
       continue;
     }
     if (p.status !== m.status && (m.status === 'online' || p.status === 'online')) {
       found.push(
         m.status === 'online'
-          ? { tone: 'success', text: `${m.name} is online`, machineId: m.id }
-          : { tone: m.status === 'offline' || m.status === 'connecting' ? 'neutral' : 'danger', text: `${m.name}: ${MACHINE_LABEL[m.status].toLowerCase()}`, detail: m.error, machineId: m.id },
+          ? { tone: 'success', text: `${m.name} is online` }
+          : { tone: m.status === 'offline' || m.status === 'connecting' ? 'neutral' : 'danger', text: `${m.name}: ${MACHINE_LABEL[m.status].toLowerCase()}`, detail: m.error },
       );
     }
     // Session lists are only compared while the machine is reachable on both sides.

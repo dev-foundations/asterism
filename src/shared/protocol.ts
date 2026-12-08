@@ -317,8 +317,7 @@ export type AttachServerMessage =
   | { type: 'reset'; cols: number; rows: number }
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'session'; session: SessionInfo }
-  | { type: 'exit'; exitCode?: number; reason?: string }
-  | { type: 'error'; message: string };
+  | { type: 'exit'; exitCode?: number; reason?: string };
 
 // Client -> server: JSON text frames.
 export type AttachClientMessage =
@@ -446,7 +445,6 @@ export interface TailnetPeer {
   os?: string;
   online: boolean;
   lastSeen?: string;
-  self: boolean;
   /** Version, when this device answers as Asterism on the default port. */
   asterism?: string;
   /** It runs Agent Control Center 0.1 (Asterism's former name), which cannot be added by name. */
@@ -481,7 +479,6 @@ export interface PairingPayload {
   v: 1;
   name: string;
   host: string;
-  dns?: string;
   port: number;
   token: string;
 }
@@ -519,5 +516,5 @@ export function decodePairingCode(code: string): PairingPayload {
   if (p.v !== 1 || typeof p.host !== 'string' || typeof p.token !== 'string' || typeof p.port !== 'number') {
     throw new Error('Pairing code is incomplete or from an unsupported version');
   }
-  return { v: 1, name: typeof p.name === 'string' ? p.name : p.host, host: p.host, dns: p.dns, port: p.port, token: p.token };
+  return { v: 1, name: typeof p.name === 'string' ? p.name : p.host, host: p.host, port: p.port, token: p.token };
 }

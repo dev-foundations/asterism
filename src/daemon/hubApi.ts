@@ -75,7 +75,6 @@ export function createHubApi(deps: HubApiDeps) {
       pairingCode = encodePairingCode({
         name: os.hostname(),
         host: ts.ipv4,
-        dns: undefined,
         port: deps.config.port,
         token: deps.config.hostToken,
       });
@@ -102,7 +101,6 @@ export function createHubApi(deps: HubApiDeps) {
       hub.remove(params.mid!);
     })
     .add('POST', '/api/machines/:mid/reconnect', ({ params }) => hub.reconnect(params.mid!))
-    .add('GET', '/api/machines/:mid/info', ({ params }) => hub.link(params.mid!).request('GET', '/info'))
     .add('GET', '/api/machines/:mid/fs', ({ params, url }) => {
       const p = url.searchParams.get('path');
       return hub.link(params.mid!).request('GET', `/fs${p ? `?path=${encodeURIComponent(p)}` : ''}`);

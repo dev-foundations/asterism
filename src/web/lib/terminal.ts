@@ -4,7 +4,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
-import type { AttachClientMessage, AttachServerMessage, SessionInfo } from '../../shared/protocol.ts';
+import type { AttachClientMessage, AttachServerMessage } from '../../shared/protocol.ts';
 import { attachPath, wsUrl } from './api.ts';
 import { copyText, openExternal } from './desktop.ts';
 import { fileLinkProvider } from './fileLinks.ts';
@@ -21,7 +21,6 @@ export interface ViewSnapshot {
   /** Size this view would like. */
   fitCols: number;
   fitRows: number;
-  session?: SessionInfo;
 }
 
 export interface ControllerHooks {
@@ -254,7 +253,7 @@ export class TerminalController {
         this.attempt = 0;
         if (msg.windowsBuild) this.term.options.windowsPty = { backend: 'conpty', buildNumber: msg.windowsBuild };
         this.resetTo(msg.cols, msg.rows);
-        this.update({ state: 'live', session: msg.session });
+        this.update({ state: 'live' });
         // A fresh attach makes the daemon treat us as active; tell it our real size.
         this.desired = undefined;
         this.scheduleFit();
@@ -267,12 +266,8 @@ export class TerminalController {
         this.term.write('', () => this.sizeTo(msg.cols, msg.rows));
         break;
       case 'session':
-        this.update({ session: msg.session });
-        break;
       case 'exit':
-        if (this.snap.session) this.update({ session: { ...this.snap.session, status: 'exited', exitCode: msg.exitCode, exitReason: msg.reason } });
-        break;
-      case 'error':
+        // What becomes of the session reaches the page with the service's events (the store).
         break;
     }
   }

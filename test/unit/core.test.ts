@@ -320,7 +320,7 @@ describe('pairing codes', () => {
   test('round-trip, including non-ASCII machine names', () => {
     const code = encodePairingCode({ name: 'Estación-Ñu', host: '100.101.102.103', port: 7420, token: 'abc_DEF-123' });
     expect(code.startsWith('AST1.')).toBe(true);
-    expect(decodePairingCode(`  ${code}\n`)).toEqual({ v: 1, name: 'Estación-Ñu', host: '100.101.102.103', dns: undefined, port: 7420, token: 'abc_DEF-123' });
+    expect(decodePairingCode(`  ${code}\n`)).toEqual({ v: 1, name: 'Estación-Ñu', host: '100.101.102.103', port: 7420, token: 'abc_DEF-123' });
   });
 
   test('reject foreign or damaged codes', () => {
@@ -449,7 +449,7 @@ describe('command resolution', () => {
     expect(shim.file).toBe('C:\\Windows\\System32\\cmd.exe');
     expect(shim.args).toBe('/d /e:ON /v:OFF /s /c "C:\\npm\\claude.cmd --model "a b""');
     const exe = buildLaunch('C:\\bin\\codex.exe', ['--x'], {}, 'win32');
-    expect(exe).toEqual({ file: 'C:\\bin\\codex.exe', args: ['--x'], resolvedPath: 'C:\\bin\\codex.exe' });
+    expect(exe).toEqual({ file: 'C:\\bin\\codex.exe', args: ['--x'] });
   });
 
   test('an argument for a batch file is quoted for cmd.exe, which reads it first', () => {

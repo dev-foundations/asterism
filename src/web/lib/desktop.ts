@@ -9,7 +9,7 @@ const bridge: WebViewBridge | undefined = (window as unknown as { chrome?: { web
 
 export const isDesktop = !!bridge;
 
-export function postToShell(message: { type: string; [k: string]: unknown }): void {
+function postToShell(message: { type: string; [k: string]: unknown }): void {
   bridge?.postMessage(message);
 }
 

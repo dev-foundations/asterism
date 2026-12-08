@@ -50,7 +50,6 @@ export interface LaunchSpec {
   file: string;
   /** A string is passed verbatim as the Windows command-line arguments. */
   args: string[] | string;
-  resolvedPath: string;
 }
 
 function envGet(env: Env, name: string): string | undefined {
@@ -150,9 +149,9 @@ export function buildLaunch(resolvedPath: string, args: string[], env: Env, plat
     if (comspec.length + line.length + 3 > CMD_LINE_MAX) {
       throw new HttpError(400, `That is too long for ${name}: a batch file takes a command line of at most ${CMD_LINE_MAX} characters`, 'too-long');
     }
-    return { file: comspec, args: line, resolvedPath };
+    return { file: comspec, args: line };
   }
-  return { file: resolvedPath, args, resolvedPath };
+  return { file: resolvedPath, args };
 }
 
 export class AgentRegistry {

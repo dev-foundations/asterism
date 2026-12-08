@@ -39,9 +39,6 @@ export const CODEX_RECIPE: ResumeRecipe = {
   at: 'start',
 };
 
-/** `resume` in config.json: a built-in recipe by name, false for none, or the agent's own arguments. */
-export type ResumeSetting = 'claude' | 'codex' | false | { pin?: string[]; exact: string[]; list?: string[]; at?: 'start' | 'end' };
-
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string') && v.length <= 16;
 
 /**

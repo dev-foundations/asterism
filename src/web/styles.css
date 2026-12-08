@@ -29,7 +29,6 @@
   --danger: #ef4444;
   --danger-soft: rgba(239, 68, 68, 0.14);
   --danger-text: #f87171;
-  --info: #38bdf8;
   --claude: #d97757;
   --codex: #d9dde8;
   --shell: #7dd3fc;
@@ -687,7 +686,6 @@ button.status-item:hover {
 }
 
 .dot.online,
-.dot.running,
 .dot.idle,
 .dot.tone-success {
   background: var(--success);
