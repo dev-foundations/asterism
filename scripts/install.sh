@@ -238,8 +238,12 @@ ln -sf "$APP_HOME/asterism" "$BIN_DIR/asterism"
 step "Configuring"
 mkdir -p "$DATA_DIR/logs"
 chmod 700 "$DATA_DIR"
-# The service creates config.json with fresh tokens; then the options are applied.
-"$NODE" "$MAIN" url >/dev/null
+# The service creates config.json with fresh tokens; then the options are applied. url writes it
+# before it looks at the port. When an Asterism that is not this account's holds the port the file
+# names (the one an install moving to --port leaves), url refuses to print the sign-in link, which
+# is not needed here: what it says on stderr is shown only if config.json is still not there.
+said="$(ASTERISM_HOME="$DATA_DIR" "$NODE" "$MAIN" url 2>&1 >/dev/null)" || true
+[ -f "$DATA_DIR/config.json" ] || die "could not create $DATA_DIR/config.json${said:+: $said}"
 if [ -n "$PORT" ] || [ "$LOCAL_ONLY" -eq 1 ]; then
   "$NODE" -e '
     const fs = require("fs");

@@ -28,7 +28,10 @@ Building needs the .NET 10 SDK.
 - **`daemon.json`** (rewritten by the daemon on every start): `node`, `entry`, `args`, `cwd` are used to start the
   daemon again. If it is missing or its `node`/`entry` files no longer exist, the window falls back to the installed
   layout `<exeDir>\runtime\node.exe <exeDir>\app\dist\daemon\main.js serve` (working dir `<exeDir>\app`).
-- **Health:** `GET http://127.0.0.1:{port}/healthz` must return 200 with `"app": "asterism"`.
+- **Health:** `GET http://127.0.0.1:{port}/healthz?challenge={32 random hex digits}` must return 200 with
+  `"app": "asterism"` and `"proof"`: the lowercase hex HMAC-SHA256 of `asterism-healthz-v1:{challenge}`, keyed with
+  the UTF-8 `uiToken` (`ServiceProof.cs`, the same as `src/daemon/ownService.ts`). Only this account's service can
+  make it, so the window signs in to nothing else.
 - **Sign-in:** the window navigates to `/auth/login?token={uiToken}&next=%2F`; the daemon sets an HttpOnly cookie and
   redirects to `/`.
 - **Page to host messages** (`window.chrome.webview.postMessage(obj)`; unknown types are ignored):
@@ -45,8 +48,10 @@ Building needs the .NET 10 SDK.
 ## Behavior
 
 - One instance per user session (mutex `Local\Asterism.Desktop`); launching again focuses the open window.
-- Startup: read `config.json`; if `/healthz` fails, start the daemon (hidden, detached, not tied to the window), poll
-  every 250 ms for up to 20 s re-reading `config.json`, then sign in. Failures show an error page with Retry.
+- Startup: read `config.json`; if nothing answers on `/healthz`, start the daemon (hidden, detached, not tied to the
+  window), poll every 250 ms for up to 20 s re-reading `config.json`, then sign in once the proof checks out. An
+  Asterism without the proof (another account's, or one older than 0.9.0) or another program on the port stops it
+  there, with an error page that says which. Failures show an error page with Retry.
 - Only `http://127.0.0.1:{port}` loads as the window's page; file previews load in frames inside it, from
   `http://p<label>.localhost:{previewPort}`. Other http/https links go to the default browser, and so does
   `window.open` when a click started it (a page that opens a window by itself is ignored); other schemes are blocked.

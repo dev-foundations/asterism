@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { createServer, type IncomingHttpHeaders } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -223,6 +224,58 @@ export function freePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+/** One request a stand-in received, whole: all that the program that sent it gave away. */
+export interface Received {
+  method: string;
+  url: string;
+  headers: IncomingHttpHeaders;
+  body: string;
+}
+
+export interface Impostor {
+  port: number;
+  received: Received[];
+  /** Which of these appear anywhere in what it received, as they are or %-encoded. */
+  saw(secrets: string[]): string[];
+  close(): Promise<void>;
+}
+
+/**
+ * Another account's program on the port of this account's Asterism. It has none of this
+ * account's tokens. `asterism` (the default) answers /healthz as every Asterism before 0.9.0
+ * did, with no proof; `wrong-proof` adds a proof that is not one; `not-asterism` is any other
+ * program. It answers every other request with 200, and keeps everything it is sent.
+ */
+export async function startImpostor(kind: 'asterism' | 'wrong-proof' | 'not-asterism' = 'asterism'): Promise<Impostor> {
+  const received: Received[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      received.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers, body: Buffer.concat(chunks).toString('utf8') });
+      const health = new URL(req.url ?? '/', 'http://127.0.0.1').pathname === '/healthz';
+      const answer =
+        !health ? { text: 'done' } : kind === 'not-asterism' ? { status: 'ok' } : { app: 'asterism', version: '0.8.0', pid: 1, ...(kind === 'wrong-proof' ? { proof: 'f'.repeat(64) } : {}) };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(answer));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as net.AddressInfo).port,
+    received,
+    saw: (secrets) => {
+      const all = JSON.stringify(received);
+      return secrets.filter((s) => s && (all.includes(s) || all.includes(encodeURIComponent(s))));
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
 }
 
 /**

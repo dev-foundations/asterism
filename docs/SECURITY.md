@@ -55,6 +55,18 @@ can narrow it further.
   too). On a shared Linux server, other users can connect to `127.0.0.1:7420` like any
   local port, but without the tokens they get only the app's version (`/healthz`) and the
   page that says to sign in.
+- The token goes only to this account's own service. Another account on the computer can
+  hold the port first (one account at a time can use a port), and whatever runs there would
+  be sent the token by every program that took it for Asterism. So the desktop app, every
+  `asterism` command and the agents' tools (`asterism mcp`) first send `/healthz` a random
+  challenge, and this listener answers with an HMAC-SHA256 of it keyed with the `uiToken`
+  (of `asterism-healthz-v1:<challenge>`, so that it proves this and nothing else). Only a
+  service that has the token can make it, and it reveals nothing of the token. An Asterism
+  that cannot (another account's, or one older than 0.9.0) or any other program is sent
+  nothing that signs in, and the app or the command says what holds the port. The remote
+  listener never makes this proof. `asterism url` prints the sign-in link only when nothing
+  answers on the port yet or this account's service does; a link opened by hand gets no
+  such check, so open Asterism with the app or `asterism open`.
 - Every request must carry `Host: 127.0.0.1:<port>` or `localhost:<port>`, which defeats
   DNS-rebinding pages.
 - WebSocket upgrades and state-changing requests must come from the UI's own origin.

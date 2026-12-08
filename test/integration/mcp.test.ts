@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { INSTRUCTIONS, TOOLS } from '../../src/daemon/orchestratorTools.ts';
-import { TermClient, createSession, eventually, freePort, getSession, setOrchestrator, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, freePort, getSession, setOrchestrator, sleep, startImpostor, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 const MAIN = path.resolve(import.meta.dirname, '..', '..', 'src', 'daemon', 'main.ts');
 const IS_WINDOWS = process.platform === 'win32';
@@ -446,18 +446,35 @@ describe('asterism mcp and the service', () => {
     }
   });
 
-  test('a sign-in the service does not accept is said so, not retried elsewhere', async () => {
+  test('what answers on the port proves it is this user’s Asterism before a call is sent to it', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-mcp-token-'));
+    const impostor = await startImpostor();
+    const program = await startImpostor('not-asterism');
     try {
-      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: ctx.daemon.port, uiToken: 'not-the-token-of-that-service' }));
       const c = new McpClient(home);
       clients.push(c);
       await c.handshake();
-      const res = await c.call('list_sessions');
-      expect(res.isError).toBe(true);
-      expect(res.text).toMatch(/did not accept this command’s sign-in/);
+      // A service that has another token: another account's Asterism on this port.
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: ctx.daemon.port, uiToken: 'not-the-token-of-that-service' }));
+      const other = await c.call('list_sessions');
+      expect(other.isError).toBe(true);
+      expect(other.text).toMatch(/says it is Asterism but is not this user's: another account's Asterism on this computer, or one older than this command .*The call was not sent to it\.$/);
+      // A program that only says it is Asterism is asked who it is, and sent nothing else.
+      const token = 'a-token-of-this-user-'.padEnd(43, 'x');
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: impostor.port, uiToken: token }));
+      const said = await c.call('list_sessions');
+      expect(said.isError).toBe(true);
+      expect(said.text).toMatch(/says it is Asterism but is not this user's/);
+      expect(impostor.received.map((r) => `${r.method} ${new URL(r.url, 'http://x').pathname}${r.headers.authorization ? ' with authorization' : ''}`)).toEqual(['GET /healthz']);
+      expect(impostor.saw([token])).toEqual([]);
+      // Any other program there is named as such.
+      fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: program.port, uiToken: token }));
+      expect((await c.call('list_sessions')).text).toMatch(/^Another program is using Asterism's port/);
+      expect(program.saw([token])).toEqual([]);
       expect(await c.close()).toBe(0);
     } finally {
+      await impostor.close();
+      await program.close();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

@@ -22,6 +22,7 @@ import { requestJoin } from './join.ts';
 import { startWithSystemd } from './linux.ts';
 import { startWithLaunchd } from './macos.ts';
 import { serveMcp } from './mcp.ts';
+import { whoIsOnPort, type OnPort } from './ownService.ts';
 
 const entry = fileURLToPath(import.meta.url);
 const [command = 'help', ...rest] = process.argv.slice(2);
@@ -43,16 +44,30 @@ function local() {
   return { dir, config, base };
 }
 
-async function healthy(base: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${base}/healthz`, { signal: AbortSignal.timeout(1_500) });
-    return ((await res.json()) as { app?: string }).app === 'asterism';
-  } catch {
-    return false;
+/** Set when this command last found its own service on the port: api() signs in only then. */
+let proven = false;
+
+/** What answers on this account's port (ownService.ts). Nothing that signs in goes there before this says 'ours'. */
+async function onPort(): Promise<OnPort> {
+  const { config } = local();
+  const found = await whoIsOnPort(config.port, config.uiToken);
+  proven = found === 'ours';
+  return found;
+}
+
+/** The command ends here: what answers on the port is not this account's service, and was sent nothing that signs in. */
+function notOurs(found: Exclude<OnPort, 'ours' | 'none'>): never {
+  const { dir, config } = local();
+  const file = path.join(dir, 'config.json');
+  if (found === 'other-asterism') {
+    fail(`port ${config.port} answers as Asterism, but not as this account's: another account's Asterism on this computer, or one older than 0.9.0. Nothing that signs in was sent to it. Stop that one, or give this account a port of its own ("port" in ${file}).`);
   }
+  fail(`port ${config.port} is used by another program; change "port" in ${file}`);
 }
 
 async function api<T>(method: string, pathname: string): Promise<T> {
+  // The token is the sign-in: it goes only to a service that has just proved it holds it.
+  if (!proven) throw new Error(`${pathname} was not asked: this account's service has not been found on its port`);
   const { config, base } = local();
   const res = await fetch(`${base}${pathname}`, {
     method,
@@ -88,8 +103,10 @@ function openInBrowser(url: string): boolean {
 }
 
 async function ensureRunning(): Promise<void> {
-  const { base, dir } = local();
-  if (await healthy(base)) return;
+  const { dir } = local();
+  const found = await onPort();
+  if (found === 'ours') return;
+  if (found !== 'none') notOurs(found);
   // Hand it to launchd (macOS) or systemd (Linux) when install.sh set the service up.
   if (!startWithLaunchd() && !startWithSystemd()) {
     const child = spawn(process.execPath, [...process.execArgv, entry, 'serve'], {
@@ -102,7 +119,9 @@ async function ensureRunning(): Promise<void> {
   }
   for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 250));
-    if (await healthy(base)) return;
+    const now = await onPort();
+    if (now === 'ours') return;
+    if (now !== 'none') notOurs(now);
   }
   fail(`the daemon did not start; see ${path.join(dir, 'logs', 'daemon.log')}`);
 }
@@ -139,20 +158,23 @@ async function main(): Promise<void> {
       out(`Asterism is running on ${local().base}`);
       return;
     case 'stop': {
-      const { base } = local();
-      if (!(await healthy(base))) return out('Asterism is not running');
+      const found = await onPort();
+      if (found === 'none') return out('Asterism is not running');
+      if (found !== 'ours') notOurs(found);
       await api('POST', '/api/admin/shutdown');
-      for (let i = 0; i < 40 && (await healthy(base)); i++) await new Promise((r) => setTimeout(r, 250));
+      for (let i = 0; i < 40 && (await onPort()) === 'ours'; i++) await new Promise((r) => setTimeout(r, 250));
       out('Asterism stopped');
       return;
     }
     case 'status': {
       const { base, dir } = local();
-      if (!(await healthy(base))) {
+      const found = await onPort();
+      if (found === 'none') {
         out(`Asterism is not running (data: ${dir})`);
         process.exitCode = 3;
         return;
       }
+      if (found !== 'ours') notOurs(found);
       const [state, details] = await Promise.all([api<HubState>('GET', '/api/state'), api<LocalMachineDetails>('GET', '/api/local')]);
       out(`Asterism ${APP_VERSION} on ${base}`);
       out(`Tailscale: ${details.tailscale?.online ? `connected as ${details.tailscale.ipv4 ?? '?'}` : 'not connected'}; remote listener ${details.tailscaleListening ? 'on' : 'off'}`);
@@ -173,7 +195,12 @@ async function main(): Promise<void> {
       return;
     }
     case 'url': {
+      // config.json is written here (by local()) before the port is looked at, whatever answers
+      // there: the installers run this command to have it written, before the service starts.
       const { config, base } = local();
+      // The link signs in. Printed when nothing answers on the port yet, or this account's service does.
+      const found = await onPort();
+      if (found !== 'ours' && found !== 'none') notOurs(found);
       out(`${base}/auth/login?token=${encodeURIComponent(config.uiToken)}&next=%2F`);
       return;
     }
@@ -193,7 +220,9 @@ async function main(): Promise<void> {
       return;
     }
     case 'rotate-token': {
-      if (!(await healthy(local().base))) fail('start the daemon first (asterism start)');
+      const found = await onPort();
+      if (found === 'none') fail('start the daemon first (asterism start)');
+      if (found !== 'ours') notOurs(found);
       await api('POST', '/api/local/rotate-token');
       out('Host token rotated. Previously paired hubs are disconnected; pair them again with `asterism pair`.');
       return;

@@ -10,6 +10,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { readJson } from './config.ts';
 import { INSTRUCTIONS, TOOLS, WAIT_SECONDS_DEFAULT, WAIT_SECONDS_MAX, describeTool } from './orchestratorTools.ts';
+import { whoIsOnPort } from './ownService.ts';
 
 /** Revisions where each request carries its version. */
 const MODERN = ['2026-07-28'];
@@ -52,6 +53,8 @@ const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null 
 
 /** What the agent is told when a call could not be made or was refused. */
 class CallFailed extends Error {}
+
+const NOT_RUNNING = 'Asterism is not running on this computer. The user starts it: asterism start (or opens the Asterism app).';
 
 function clientLabel(info: unknown): string | undefined {
   if (!isObject(info) || typeof info.name !== 'string') return undefined;
@@ -105,6 +108,16 @@ async function callService(dir: string, name: string, args: Json, client: string
   if (!config || typeof config.uiToken !== 'string' || !config.uiToken || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new CallFailed(`Asterism is not set up for this user on this computer (no usable config.json in ${dir}). The user installs it or starts it once: asterism start`);
   }
+  // At each call, before the token is sent: the service may have been restarted, or something else may hold its port now.
+  // A service that is busy is given time to answer, rather than be called not running.
+  const found = await whoIsOnPort(port, config.uiToken, { signal, timeoutMs: 5_000 });
+  if (found === 'none') throw new CallFailed(NOT_RUNNING);
+  if (found === 'other-asterism') {
+    throw new CallFailed(
+      `What answers on Asterism's port (${port}) says it is Asterism but is not this user's: another account's Asterism on this computer, or one older than this command (which the user updates by restarting it; that ends the sessions running on this computer). The call was not sent to it.`,
+    );
+  }
+  if (found === 'other-program') throw new CallFailed(`Another program is using Asterism's port (${port}). The user changes "port" in ${path.join(dir, 'config.json')}.`);
   const wait = name === 'wait_for_sessions' ? Math.min(typeof args.timeout_seconds === 'number' && args.timeout_seconds > 0 ? args.timeout_seconds : WAIT_SECONDS_DEFAULT, WAIT_SECONDS_MAX) : 0;
   const timeoutMs = (wait ? wait + WAIT_MARGIN_SECONDS : CALL_SECONDS) * 1000;
   let answer: Answer;
@@ -113,16 +126,13 @@ async function callService(dir: string, name: string, args: Json, client: string
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ETIMEDOUT') throw new CallFailed('Asterism did not answer in time. Try again; if it keeps happening, the user looks at Asterism itself.');
-    if (code === 'ECONNREFUSED' || code === 'ECONNRESET') throw new CallFailed('Asterism is not running on this computer. The user starts it: asterism start (or opens the Asterism app).');
+    if (code === 'ECONNREFUSED' || code === 'ECONNRESET') throw new CallFailed(NOT_RUNNING);
     throw err;
   }
   const body = isObject(answer.body) ? answer.body : {};
   if (answer.status === 200 && typeof body.text === 'string') return body.text;
-  if (answer.status === 401) throw new CallFailed('Asterism did not accept this command’s sign-in. Another program may be using its port, or its data folder is not the one this command reads.');
-  // A service from before the orchestrator existed has no such address.
-  if (answer.status === 404 && body.code === undefined) {
-    throw new CallFailed('The Asterism service that is running is older than this command and has no orchestrator. It starts using the new version when the user restarts it (which ends the sessions running on this computer).');
-  }
+  // The service proved a moment ago that it has this token: something changed in between.
+  if (answer.status === 401) throw new CallFailed('Asterism did not accept this command’s sign-in, which it had recognized a moment before (it was restarted, or its config.json changed). Try again; if it keeps happening, the user restarts Asterism.');
   throw new CallFailed(typeof body.error === 'string' && body.error ? body.error : `Asterism answered with an error (HTTP ${answer.status})`);
 }
 

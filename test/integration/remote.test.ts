@@ -8,6 +8,7 @@ import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodePairingCode, type HostInfo, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
 import { requestJoin } from '../../src/daemon/join.ts';
+import { serviceProof } from '../../src/daemon/ownService.ts';
 import { TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 import { standInInfo, startStandInHost } from '../standInHost.ts';
 
@@ -371,6 +372,24 @@ describe('local UI security', () => {
     }
     // ...and one it does not let in is refused before the request is looked at.
     expect(await rawUpgrade(remote.daemon.remoteListenerPort!, '//', remote.daemon.config.hostToken)).toBe('403');
+  });
+
+  test('/healthz proves this service holds the UI token, at this computer’s address only', async () => {
+    const challenge = '0123456789abcdef0123456789abcdef';
+    const health = async (port: number, query = '') => (await (await fetch(`http://127.0.0.1:${port}/healthz${query}`)).json()) as { app: string; proof?: string };
+    expect((await health(hub.daemon.port, `?challenge=${challenge}`)).proof).toBe(serviceProof(hub.daemon.config.uiToken, challenge));
+    // No challenge, or something that is not one: no proof.
+    expect(await health(hub.daemon.port)).not.toHaveProperty('proof');
+    expect(await health(hub.daemon.port, '?challenge=short')).not.toHaveProperty('proof');
+    // The door other machines use says what it is, and never makes a proof.
+    const open = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    try {
+      const there = await health(open.daemon.remoteListenerPort!, `?challenge=${challenge}`);
+      expect(there.app).toBe('asterism');
+      expect(there).not.toHaveProperty('proof');
+    } finally {
+      await open.cleanup();
+    }
   });
 
   test('the hub API requires the UI token', async () => {

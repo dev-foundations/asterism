@@ -39,10 +39,12 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
     };
 
     // Loopback only: no proxy, and a short connect timeout because Windows retries a refused connection for
-    // about two seconds, while a listening loopback port accepts immediately.
+    // about two seconds, while a listening loopback port accepts immediately. A redirect is an answer like any
+    // other: it is not followed.
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         UseProxy = false,
+        AllowAutoRedirect = false,
         ConnectTimeout = TimeSpan.FromMilliseconds(500),
     })
     {
@@ -71,13 +73,21 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
 
             // Re-read each time: the daemon writes config.json on its first run, and its port may not be the default.
             DaemonConfig config = ReadConfig();
-            bool healthy = await IsHealthyAsync(config.Port, cancellationToken);
-            if (healthy && config.UiToken is { } token)
+            OnPort found = await ProbeAsync(config.Port, config.UiToken, cancellationToken);
+            if (found == OnPort.Ours)
             {
-                return new DaemonEndpoint(config.Port, token);
+                return new DaemonEndpoint(config.Port, config.UiToken!);
             }
 
-            if (!healthy && !started)
+            // With the token to check against, something else on the port is final: the window signs in to
+            // this account's service only, and waiting would not change who holds the port.
+            if (config.UiToken is not null && found is OnPort.OtherAsterism or OnPort.OtherProgram)
+            {
+                throw NotOurs(found, config.Port);
+            }
+
+            bool answers = found != OnPort.None;
+            if (!answers && !started)
             {
                 StartDaemon();
                 started = true;
@@ -85,7 +95,7 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
             }
             else if (elapsed.Elapsed >= StartTimeout)
             {
-                throw StartTimedOut(healthy, config.Port);
+                throw StartTimedOut(answers, config.Port);
             }
 
             await interval;
@@ -100,26 +110,42 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
         return new DaemonConfig(port, token);
     }
 
-    private static async Task<bool> IsHealthyAsync(int port, CancellationToken cancellationToken)
+    /// <summary>What answers on the port: this account's service, an Asterism that does not prove it is, another program, or nothing.</summary>
+    private enum OnPort { None, Ours, OtherAsterism, OtherProgram }
+
+    /// <summary>Asks the service on the port to prove it holds this account's UI token (see <see cref="ServiceProof"/>).</summary>
+    private static async Task<OnPort> ProbeAsync(int port, string? uiToken, CancellationToken cancellationToken)
     {
+        string challenge = ServiceProof.NewChallenge();
         try
         {
-            using HttpResponseMessage response = await Http.GetAsync($"http://127.0.0.1:{port}/healthz", cancellationToken);
-            if (response.StatusCode != HttpStatusCode.OK)
+            using HttpResponseMessage response = await Http.GetAsync($"http://127.0.0.1:{port}/healthz?challenge={challenge}", cancellationToken);
+            string body = await response.Content.ReadAsStringAsync(cancellationToken);
+            HealthJson? health = response.StatusCode == HttpStatusCode.OK ? JsonSerializer.Deserialize<HealthJson>(body, JsonOptions) : null;
+            if (health?.App != "asterism")
             {
-                return false;
+                return OnPort.OtherProgram;
             }
 
-            string body = await response.Content.ReadAsStringAsync(cancellationToken);
-            return JsonSerializer.Deserialize<HealthJson>(body, JsonOptions)?.App == "asterism";
+            return uiToken is not null && ServiceProof.Matches(uiToken, challenge, health.Proof) ? OnPort.Ours : OnPort.OtherAsterism;
         }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested
-            && ex is HttpRequestException or JsonException or OperationCanceledException)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            // Not listening yet, too slow, or something other than the daemon owns the port.
-            return false;
+            // Not listening yet, or too slow: nothing answers. Any other failure (an answer that is not
+            // JSON, or not in a character set .NET reads) comes from something that is not the service.
+            return ex is HttpRequestException or IOException or OperationCanceledException ? OnPort.None : OnPort.OtherProgram;
         }
     }
+
+    private DaemonException NotOurs(OnPort found, int port) => found == OnPort.OtherAsterism
+        ? new DaemonException(
+            "Another Asterism is using this port",
+            $"What answers on http://127.0.0.1:{port} says it is Asterism, but it could not prove it is yours, so this window did not sign in to it. "
+            + "It may be another Windows account's Asterism on this PC, or a version older than 0.9.0. "
+            + $"Stop that one, or give this account a port of its own (\"port\" in {Path.Combine(DataDir, "config.json")}).")
+        : new DaemonException(
+            $"Port {port} is used by another program",
+            $"Asterism is set to listen on port {port}, and another program answers there. Change \"port\" in {Path.Combine(DataDir, "config.json")}, or stop that program.");
 
     private void StartDaemon()
     {
@@ -173,7 +199,7 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
         return null;
     }
 
-    private DaemonException StartTimedOut(bool healthy, int port) => healthy
+    private DaemonException StartTimedOut(bool answers, int port) => answers
         ? new DaemonException(
             "Asterism is not ready",
             $"The service is running, but {Path.Combine(DataDir, "config.json")} has no uiToken.")
@@ -204,5 +230,5 @@ internal sealed class DaemonLauncher(string dataDir, string exeDir)
 
     private sealed record DescriptorJson(string? Node, string? Entry, string[]? Args, string? Cwd);
 
-    private sealed record HealthJson(string? App);
+    private sealed record HealthJson(string? App, string? Proof);
 }

@@ -13,6 +13,7 @@ import { errorMessageOf, safeEqual } from '../../src/daemon/http.ts';
 import { validateHost } from '../../src/daemon/hub.ts';
 import { Logger } from '../../src/daemon/logger.ts';
 import { isSessionInfo, readHostInfo } from '../../src/daemon/machineData.ts';
+import { serviceProof } from '../../src/daemon/ownService.ts';
 import { isFocusReport, isTerminalReport } from '../../src/daemon/session.ts';
 import { callerIdentity, isTailnetAddress, ownAddresses, type IdentitySources, type WhoIs } from '../../src/daemon/tailscale.ts';
 
@@ -523,6 +524,24 @@ describe('terminal input classification', () => {
     }
     expect(isFocusReport('\x1b[I')).toBe(true);
     expect(isFocusReport('\x1b[A')).toBe(false);
+  });
+});
+
+describe('the proof a service gives that it holds this account’s token', () => {
+  test('is an HMAC-SHA256 of the challenge, for this one use, keyed with the UI token', () => {
+    // Worked out apart from this code (Python's hmac module). desktop/Asterism.Desktop/ServiceProof.cs gives the same.
+    expect(serviceProof('test-token-0123456789-abcdefghijklmnopqrstuvwxyz', '00112233445566778899aabbccddeeff')).toBe(
+      '65a8993120159f889866de1b5067017667b1101a64a93580300af4d7b5a48294',
+    );
+  });
+
+  test('is made only for what looks like a challenge', () => {
+    const token = 't'.repeat(43);
+    for (const challenge of ['', 'too-short', 'x'.repeat(129), '0123456789abcdef/', '0123456789abcdef 0', '0123456789abcdef\n', '0123456789abcdéf']) {
+      expect(serviceProof(token, challenge)).toBeUndefined();
+    }
+    expect(serviceProof(token, 'Az09_-'.padEnd(16, 'q'))).toMatch(/^[0-9a-f]{64}$/);
+    expect(serviceProof(token, 'q'.repeat(128))).toMatch(/^[0-9a-f]{64}$/);
   });
 });
 

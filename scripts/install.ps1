@@ -286,10 +286,13 @@ $global:LASTEXITCODE = 0
 # ------------------------------------------------------------------ configuration
 Step 'Configuring'
 New-Item -ItemType Directory -Force $dataDir | Out-Null
-# Let the service create config.json with fresh tokens, then apply the options.
-& $node $main url | Out-Null
+# Let the service create config.json with fresh tokens, then apply the options. url writes it
+# before it looks at the port. When an Asterism that is not this account's holds the port the file
+# names (the one an install moving to -Port leaves), url refuses to print the sign-in link, which
+# is not needed here: what it says on stderr is shown only if config.json is still not there.
+$said = & { $ErrorActionPreference = 'Continue'; & $node $main url 2>&1 } | Where-Object { $_ -is [Management.Automation.ErrorRecord] }
 $cfg = Read-Config
-if (-not $cfg) { throw "Could not create $cfgPath" }
+if (-not $cfg) { throw "Could not create $cfgPath. $($said -join ' ')" }
 if ($Port -gt 0) { $cfg.port = $Port }
 if ($LocalOnly) { $cfg.bindTailscale = $false }
 elseif ($PSBoundParameters.ContainsKey('LocalOnly')) { $cfg.bindTailscale = $true }

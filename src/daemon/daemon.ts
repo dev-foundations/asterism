@@ -14,6 +14,7 @@ import { Hub } from './hub.ts';
 import { createHubApi } from './hubApi.ts';
 import { Logger, type LogLevel } from './logger.ts';
 import { SleepGuard } from './macos.ts';
+import { serviceProof, whoIsOnPort } from './ownService.ts';
 import { PreviewGrants, PreviewServer } from './previews.ts';
 import { ensurePtyHelperExecutable } from './session.ts';
 import { SessionManager } from './sessionManager.ts';
@@ -134,15 +135,6 @@ function closeServer(server: http.Server): Promise<void> {
     server.close(() => resolve());
     server.closeAllConnections();
   });
-}
-
-async function isOurDaemon(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/healthz`, { signal: AbortSignal.timeout(2_000) });
-    return ((await res.json()) as { app?: string }).app === APP_ID;
-  } catch {
-    return false;
-  }
 }
 
 export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
@@ -310,7 +302,13 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     const url = targetOf(req, `http://127.0.0.1:${port}`);
     if (!url) return sendError(res, new HttpError(400, 'Bad request'));
     const p = url.pathname;
-    if (p === '/healthz') return sendJson(res, 200, { app: APP_ID, version: APP_VERSION, pid: process.pid });
+    if (p === '/healthz') {
+      // With a challenge, the proof that this is the service of the account whose programs ask
+      // (ownService.ts). Only here: the listener other machines reach never makes one.
+      const challenge = url.searchParams.get('challenge');
+      const proof = challenge === null ? undefined : serviceProof(config.uiToken, challenge);
+      return sendJson(res, 200, { app: APP_ID, version: APP_VERSION, pid: process.pid, ...(proof ? { proof } : {}) });
+    }
     if (p === '/auth/login') {
       if (!safeEqual(url.searchParams.get('token') ?? undefined, config.uiToken)) {
         return sendHtml(res, 401, 'Sign-in link not valid', 'Open Asterism from the desktop app, or run <code>asterism open</code>.');
@@ -485,7 +483,12 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
       sessions.removeAllListeners();
       hostApi.close();
-      if (await isOurDaemon(port)) throw new AlreadyRunningError(`Asterism is already running on port ${port}`);
+      // "Already running" only for the service of this data folder: one that proves it has its token (ownService.ts).
+      const found = await whoIsOnPort(port, config.uiToken, { timeoutMs: 2_000 });
+      if (found === 'ours') throw new AlreadyRunningError(`Asterism is already running on port ${port}`);
+      if (found === 'other-asterism') {
+        throw new Error(`Port ${port} is used by an Asterism that is not the one of ${dir} (another account's on this computer, or one older than 0.9.0); stop that one, or change "port" in ${path.join(dir, 'config.json')}`);
+      }
       throw new Error(`Port ${port} is used by another program; change "port" in ${path.join(dir, 'config.json')}`);
     }
     throw err;

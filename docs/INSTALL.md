@@ -70,7 +70,9 @@ uninstalling it leaves the other accounts' Asterism alone.
 
 - One account at a time can run it on a port. While another account's service holds the
   port (switching users keeps that account signed in, and its service running),
-  `install.ps1` says so and changes nothing, and this account's service cannot start. To
+  `install.ps1` says so and changes nothing, and this account's service cannot start. This
+  account's window, `asterism` commands and agents' tools then say that an Asterism that is
+  not this account's holds the port, and send it nothing that signs in. To
   run both at once, give one of them its own port (`install.ps1 -Port 7430`) and add it to
   the PC you work from with `asterism join <pc>` from that account: a name typed in **Add
   machine** reaches port 7420 only.
@@ -572,6 +574,7 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 | Machine shows **Access denied** | The token changed (`asterism rotate-token`, reinstall with removed data): pair again, or paste the new token in the machine's details. The error also explains a Tailscale identity refusal. See `tailscale.identityCheck` in SECURITY.md |
 | `asterism join` or `asterism pair` says that remote access is turned off (`bindTailscale`) | The PC was installed with `-LocalOnly` (`--local-only` on a Mac or Linux), and installing again without it keeps that choice. Set `"bindTailscale": true` in `config.json`. On Windows, then run `install.ps1` again: it keeps that setting, restarts the service and creates the firewall rule that lets Tailscale addresses in (restarting the service alone leaves the firewall closed). On a Mac or Linux, restart the service (`asterism stop`, then `asterism start`) |
 | "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`; on a Mac or Linux, `install.sh --port 7431`) |
+| `asterism` says the port **answers as Asterism, but not as this account's**, the window says **Another Asterism is using this port**, or an agent's Asterism tool says it **is not this user's** | Another account on this computer runs its Asterism on that port (on Windows, switching users keeps that account's running), or an Asterism older than 0.9.0 still runs there. It was sent nothing that signs in. Sign that account out, or give this account a port of its own (`install.ps1 -Port 7430`; on a Mac or Linux, `install.sh --port 7430`). An older Asterism of this account itself, left running by an update, ends when the computer restarts |
 | A file link says **Previews are not available right now** | Previews use the next port (7421) on this computer only, and another program has it. `daemon.log` says so; Asterism retries every 30 seconds. To move them, set `"previewPort"` in `config.json` and restart the service |
 | On a Mac, a file says **macOS did not let Asterism read this folder** | Documents, Desktop and Downloads need your permission: on the Mac, allow `node` in System Settings → Privacy & Security → Files and Folders (or Full Disk Access), then click Try again |
 | Agent shows **Not installed** | The CLI is not on the PATH a new terminal gets. Install it, then check with `where claude` in a *new* terminal. Asterism rereads the PATH without a restart |
