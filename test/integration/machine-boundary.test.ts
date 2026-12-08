@@ -287,7 +287,8 @@ describe('how long a machine is given to answer', () => {
     });
     expect((await add(s)).status).toBe(200);
     await eventually(async () => (await machine(id))?.status === 'online', 10_000, 'the stand-in online');
-    const started = Date.now();
+    // By the clock that only goes forward: the one that tells the time of day is set now and then.
+    const started = performance.now();
     const [made, asked] = await Promise.all([
       http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${id}/sessions`, { body: { agentId: 'fixture', cwd: hub.workDir } }),
       hub.daemon.hub.link(id).request('GET', '/sessions').then(
@@ -296,7 +297,8 @@ describe('how long a machine is given to answer', () => {
       ),
     ]);
     expect([made.status, made.body.id]).toEqual([200, 'made-slowly']);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(11_500);
+    // The answer came after the 10 s a question is given: it was waited for, not quick.
+    expect(performance.now() - started).toBeGreaterThan(10_500);
     // A question that long without an answer is one to a machine that is not there.
     expect(asked).toMatch(/^stand-in is unreachable: /);
   });

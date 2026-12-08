@@ -1,5 +1,6 @@
 // Interactive sessions: real programs in a real pseudoterminal (ConPTY on Windows, a Unix
 // PTY on macOS), driven through the same WebSocket protocol the UI uses.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -201,6 +202,67 @@ describe('interactive sessions', () => {
       expect(await activity()).toBe('idle');
     }
     c.close();
+  });
+
+  // What stays in the service for each console, seen from inside it: the thread that reads the
+  // console (one MessagePort each) and the console host Windows runs for it (conhost.exe).
+  const readers = () => process.getActiveResourcesInfo().filter((name) => name === 'MessagePort').length;
+  const consoleHosts = () =>
+    Number(
+      execFileSync(
+        path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${process.pid}" | Where-Object { $_.Name -match 'conhost|OpenConsole' }).Count`],
+        { encoding: 'utf8', windowsHide: true },
+      ).trim(),
+    );
+
+  test.runIf(process.platform === 'win32')('a program that ends gives its console back to Windows, whether it ended by itself, was stopped or was deleted', async () => {
+    // The sessions earlier tests left: some run, and what the stopped ones held is on its way out.
+    await sleep(3_000);
+    const before = { readers: readers(), hosts: consoleHosts() };
+    const run = async () => {
+      const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+      const c = await TermClient.direct(ctx.daemon, s.id);
+      await c.waitFor('FIXTURE READY');
+      return { s, c };
+    };
+    // Four that end by themselves, as an agent does when its user types /exit.
+    for (let i = 0; i < 4; i++) {
+      const { s, c } = await run();
+      c.type('exit 0\r');
+      await eventually(async () => (await getSession(ctx.daemon, s.id)).status === 'exited', 10_000, 'the program ended');
+      c.close();
+    }
+    // One stopped, and one deleted while it runs.
+    const stopped = await run();
+    await http(ctx.daemon, 'POST', `/host/v1/sessions/${stopped.s.id}/terminate`);
+    stopped.c.close();
+    const deleted = await run();
+    // While one runs, its thread is there to be counted.
+    expect(readers()).toBeGreaterThan(before.readers);
+    expect((await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${deleted.s.id}`)).status).toBe(204);
+    deleted.c.close();
+    await eventually(() => readers() <= before.readers, 20_000, 'the threads that read those consoles to end');
+    await eventually(() => consoleHosts() <= before.hosts, 20_000, 'the console hosts to end');
+  });
+
+  test.runIf(process.platform === 'win32')('what a program left running on its console ends with it, as when a terminal window is closed', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 160, rows: 30 });
+    const c = await TermClient.direct(ctx.daemon, s.id, { cols: 160, rows: 30 });
+    await c.waitFor(SHELL_PROMPT, 30_000);
+    // Started from the shell on its own console, and still running when the shell is left.
+    c.type(`$left = Start-Process -NoNewWindow -PassThru -FilePath '${process.execPath}' -ArgumentList '-e','setInterval(Date,1000)'; 'LEFT-' + $left.Id + '-PID'\r`);
+    const pid = Number(/LEFT-(\d+)-PID/.exec(await c.waitFor(/LEFT-\d+-PID/))![1]);
+    try {
+      expect(isAlive(pid)).toBe(true);
+      c.type('exit\r');
+      await eventually(async () => (await getSession(ctx.daemon, s.id)).status === 'exited', 15_000, 'the shell ended');
+      await eventually(() => !isAlive(pid), 20_000, 'what it left running to end');
+    } finally {
+      if (isAlive(pid)) process.kill(pid);
+      c.close();
+      await http(ctx.daemon, 'DELETE', `/host/v1/sessions/${s.id}`);
+    }
   });
 
   // Windows says at once that a file is no program; a Unix launches it and the launch ends by itself.

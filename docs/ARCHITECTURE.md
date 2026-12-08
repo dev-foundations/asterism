@@ -60,6 +60,16 @@ An agent session (Claude Code, Codex) is launched again with **Resume** (its own
 conversation) or **New conversation**; a shell with **Restart**. See *Resuming
 conversations* below.
 
+- **When the program ends.** Its console ends with it, whether it ended by itself or was
+  stopped: on Windows the service gives the pseudoconsole back (`releaseConsole` in
+  `session.ts`; node-pty does that only in `kill()`, and a program that ended by itself
+  used to leave a `conhost.exe` and a thread in the service until the service stopped).
+  What the program left running on that console ends too, as when a terminal window is
+  closed. On macOS and Linux the service does no more than close the terminal, and there
+  what a shell had put in the background lives on after it (seen on Linux with `sh`: a
+  `sleep 300 &` outlives the shell's `exit`, and **Stop** as well). A relaunch gets a new
+  console.
+
 - **Viewers.** Any number of viewers (WebSockets) can attach. On attach the service takes
   a snapshot of the headless terminal *at the current stream position*: `term.write('',
   cb)` guarantees everything earlier has been parsed. It sends `attached` (size and info),

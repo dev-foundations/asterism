@@ -189,6 +189,46 @@ function quietConsoleListAgent(p: IPty): void {
     });
 }
 
+interface PtyInternals {
+  _conoutSocketWorker?: { dispose?: () => void; _worker?: { threadId?: number; once?: (event: string, fn: () => void) => void; on?: (event: string, fn: (err: unknown) => void) => void } };
+  _inSocket?: { destroy?: () => void };
+}
+
+/**
+ * Windows: give the console back once its program has ended. node-pty (pinned 1.1.0) closes
+ * a console only in kill(). After a program that ends by itself it leaves the thread that
+ * reads the console and the pipe that writes to it, and Windows keeps the console host
+ * (conhost.exe) for as long as they are there: one host, one thread and about 10 MB for
+ * every program that ever ended, until the service stops. So the same is done here as the
+ * library does in kill(), in this order: the reader first, and the input pipe only once the
+ * reader's thread has gone. (Closed at once, under a reader that is still draining, the
+ * pipe's end reached that thread as an error nobody caught.)
+ *
+ * With the console gone, whatever the program left running on it ends too, as when a
+ * terminal window is closed, and as Stop has always done.
+ *
+ * These are parts of node-pty that it does not document: if one of them is not there
+ * (another version), nothing is done, which is what happened before.
+ */
+function releaseConsole(p: IPty, onError: (err: unknown) => void): void {
+  if (process.platform !== 'win32') return;
+  const agent = (p as unknown as { _agent?: PtyInternals })._agent;
+  const reader = agent?._conoutSocketWorker;
+  const thread = reader?._worker;
+  const input = agent?._inSocket;
+  if (typeof reader?.dispose !== 'function' || typeof thread?.once !== 'function' || typeof thread.on !== 'function' || typeof input?.destroy !== 'function') return;
+  try {
+    // What the thread says as it ends is no reason to end anything else.
+    thread.on('error', onError);
+    const closeInput = () => input.destroy?.();
+    if (thread.threadId === -1) closeInput();
+    else thread.once('exit', closeInput);
+    reader.dispose();
+  } catch (err) {
+    onError(err);
+  }
+}
+
 export function clampSize(size: Size): Size {
   return { cols: clamp(size.cols, MIN_COLS, MAX_COLS), rows: clamp(size.rows, MIN_ROWS, MAX_ROWS) };
 }
@@ -696,6 +736,8 @@ export class Session extends EventEmitter<SessionEvents> {
   }
 
   private onPtyExit(p: IPty, exitCode: number): void {
+    // Also for a console this session no longer counts as its own (deleted while it ran).
+    releaseConsole(p, (err) => this.opts.log.debug('console clean-up', { id: this.meta.id, error: String(err) }));
     if (this.pty !== p) return;
     this.pty = undefined;
     this.ptyPaused = false;

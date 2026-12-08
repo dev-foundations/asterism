@@ -75,7 +75,7 @@ describe('simultaneous connections', () => {
     stalled.ws.pause();
     leaving.ws.pause();
     const MiB = 1024 * 1024;
-    reader.type('flood 32\r');
+    reader.type('flood 64\r');
     await reader.waitFor('FLOOD DONE', 120_000);
     expect((await getSession(ctx.daemon, s.id)).clients).toBe(3);
 
@@ -84,11 +84,14 @@ describe('simultaneous connections', () => {
     await eventually(async () => (await getSession(ctx.daemon, s.id)).clients === 2, 5_000, 'the viewer that left is detached on the host');
 
     // The other reads again. It is sent what was on its way when it stopped, then the screen
-    // as it is now: not all 32 MiB.
+    // as it is now: not all 64 MiB. What was on its way is what the host and the hub each hold
+    // for a viewer (4 MiB and 4 MiB) plus what the system's own socket buffers take on the two
+    // hops between them, which Asterism does not set: on Linux each of those grows to 4-6 MiB,
+    // and 17 to 21 MiB arrive in all. So the bound is well above that, and well below the flood.
     stalled.ws.resume();
     await stalled.waitFor('FLOOD DONE', 60_000);
     expect(stalled.messages.filter((m) => m.type === 'reset')).toHaveLength(1);
-    expect(received).toBeLessThan(20 * MiB);
+    expect(received).toBeLessThan(40 * MiB);
     expect(await stalled.screen()).toEqual(await reader.screen());
     reader.close();
     stalled.close();
