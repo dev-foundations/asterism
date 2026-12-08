@@ -65,10 +65,13 @@ conversations* below.
   `session.ts`; node-pty does that only in `kill()`, and a program that ended by itself
   used to leave a `conhost.exe` and a thread in the service until the service stopped).
   What the program left running on that console ends too, as when a terminal window is
-  closed. On macOS and Linux the service does no more than close the terminal, and there
-  what a shell had put in the background lives on after it (seen on Linux with `sh`: a
-  `sleep 300 &` outlives the shell's `exit`, and **Stop** as well). A relaunch gets a new
-  console.
+  closed. On macOS and Linux the service does no more than a terminal window that closes
+  (at **Stop** the program gets SIGHUP), and what a shell put in the background follows
+  that shell's own rules. Measured on Linux: bash passes the hangup on to its jobs at
+  **Stop** and leaves them running at its `exit`; `sh` (dash) leaves them running at both;
+  what was started with `nohup` or `setsid` lives on after either. zsh, the Mac's shell,
+  was not measured; its `HUP` option, on by default, is documented to hang up running jobs
+  when it exits. A relaunch gets a new console.
 
 - **Viewers.** Any number of viewers (WebSockets) can attach. On attach the service takes
   a snapshot of the headless terminal *at the current stream position*: `term.write('',
