@@ -203,8 +203,11 @@ async function main(): Promise<void> {
       if (!target) fail('which PC should manage this one? Example: asterism join davinci (its name in Tailscale)');
       const { dir, config } = local();
       if (!config.bindTailscale) {
-        // An installer run again without its local-only option keeps what config.json says, so "reinstall" would not help.
-        fail(`this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(dir, 'config.json')}. Set it to true there, then asterism stop and asterism start.`);
+        // An installer run again without its local-only option keeps what config.json says, so
+        // "reinstall" alone would not help. On Windows it is still the installer that lets
+        // Tailscale addresses through the firewall, once the setting is on.
+        const then = process.platform === 'win32' ? 'run install.ps1 again (it restarts the service and opens the firewall to Tailscale addresses)' : 'restart the service (asterism stop, then asterism start)';
+        fail(`this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(dir, 'config.json')}. Set it to true there, then ${then}.`);
       }
       await ensureRunning();
       const machine = await requestJoin(target, { port: config.port, token: config.hostToken });

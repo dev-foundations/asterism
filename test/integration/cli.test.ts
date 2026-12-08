@@ -73,10 +73,11 @@ describe('the asterism command', () => {
     }
     // Joining needs remote access. The message says where it is turned on: an installer run again
     // keeps what config.json says, so "reinstall" (the advice until 0.9.0) would change nothing.
+    const then = process.platform === 'win32' ? 'run install.ps1 again (it restarts the service and opens the firewall to Tailscale addresses)' : 'restart the service (asterism stop, then asterism start)';
     expect(await asterism(ctx.home, 'join', 'davinci')).toEqual({
       code: 1,
       stdout: '',
-      stderr: `asterism: this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(ctx.home, 'config.json')}. Set it to true there, then asterism stop and asterism start.\n`,
+      stderr: `asterism: this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(ctx.home, 'config.json')}. Set it to true there, then ${then}.\n`,
     });
     // And for one that asks nothing of the service.
     expect(await asterism(ctx.home, 'frobnicate')).toEqual({ code: 1, stdout: '', stderr: 'asterism: unknown command "frobnicate" (try: asterism help)\n' });
