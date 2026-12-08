@@ -1,7 +1,7 @@
 // The hub side of previews. Each previewed folder gets its own web address,
-// http://p<label>.localhost:<port>/: another site than the UI (127.0.0.1), so the browser
-// never sends the UI's sign-in cookie with a page's requests, while the page keeps a real
-// origin (storage, modules, fonts work). Files stream from the machine through this hub.
+// http://p<label>.localhost:<port>/: another origin than the UI (127.0.0.1), so a page cannot
+// read the UI's storage, which holds the UI's sign-in, while it keeps a real origin of its own
+// (storage, modules, fonts work). Files stream from the machine through this hub.
 import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';

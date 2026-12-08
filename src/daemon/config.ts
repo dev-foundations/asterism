@@ -30,7 +30,7 @@ export interface DaemonConfig {
   bindTailscale: boolean;
   /** Token other machines' hubs present to this host (Authorization: Bearer). */
   hostToken: string;
-  /** Token that unlocks the local UI (exchanged for an HttpOnly cookie). */
+  /** Token that unlocks the local UI (the page keeps it in its own storage and sends it itself). */
   uiToken: string;
   tailscale: {
     /** Who may connect over Tailscale besides holding the host token. */

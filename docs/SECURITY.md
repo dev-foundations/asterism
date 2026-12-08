@@ -31,7 +31,7 @@ sends it to its AI provider like everything else it reads. See *The orchestrator
 
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
-| Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
+| Local | `127.0.0.1:7420` | UI, hub API, host API | The UI, `asterism` and the hub with tokens |
 | Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1`, `POST /hub/v1/join` and `GET /healthz` (the app's name and version; never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`, and to a program on this same PC). `/healthz`: a passing identity check, so any tailnet device when it is `off`. A request from a web page (one with an `Origin` header) is refused in every case |
 | Previews | `127.0.0.1:7421` and `[::1]:7421` (`previewPort`, default port + 1) | Files of the folders you preview, read-only, at `http://p<label>.localhost:7421/` | Programs on this computer that know a preview's address, while it is active (see below) |
 
@@ -48,9 +48,18 @@ can narrow it further.
 ## Controls
 
 **Local UI**
-- A random 256-bit `uiToken` (in `config.json`) is exchanged once at
-  `/auth/login?token=…` for an `HttpOnly; SameSite=Strict` cookie. The desktop app and
-  `asterism open` do this for you. Other local users cannot read your `%LOCALAPPDATA%`
+- A random 256-bit `uiToken` (in `config.json`) signs the page in. The sign-in link
+  (`/auth/login?token=…`, which the desktop app and `asterism open` use for you) is answered
+  with the page, which keeps the token in its own storage and sends it with each request: in
+  the `Authorization` header, and for a WebSocket as a second subprotocol, which the service
+  never echoes. No cookie: a browser sends a cookie for `127.0.0.1` to every port of
+  `127.0.0.1` it opens, so to any program listening there, while it keeps a page's storage
+  apart for each port. The cookie of 0.8 and earlier is deleted wherever the page loads and
+  no longer signs in, so a browser signed in by one of those asks once more. Unlike that
+  `HttpOnly` cookie, the token can be read by the page's own scripts: the page runs only its
+  own (Content-Security-Policy), and a script that ran there could already do all the page
+  can. The browser keeps the token on disk in your profile until the site's data is cleared,
+  which signs that browser out. Other local users cannot read your `%LOCALAPPDATA%`
   (on a Mac or Linux, the data folder is created readable by you only, and its JSON files
   too). On a shared Linux server, other users can connect to `127.0.0.1:7420` like any
   local port, but without the tokens they get only the app's version (`/healthz`) and the
@@ -170,12 +179,11 @@ learns that conversation's id, and only that:
 **File previews**
 
 - A previewed page runs on its own site, `p<label>.localhost`, never on the UI's
-  `127.0.0.1`. The browser therefore never sends the UI's sign-in cookie with the page's
-  requests (it is `SameSite=Strict`, and this is another site), and the page cannot read
-  the UI's storage. The UI's API also refuses other origins, and a preview can only be
+  `127.0.0.1`. It cannot read the UI's storage, where the UI's sign-in is kept, so nothing
+  it sends is signed in. The UI's API also refuses other origins, and a preview can only be
   framed by the UI (`frame-ancestors`). The UI test runs a hostile page that tries to
   read the UI's data, open a session, post a form and open the events socket, and checks
-  on the service's side that none of these requests carried the cookie.
+  on the service's side that none of these requests carried a sign-in.
 - What a page can still do is what any web page can: run its scripts, keep its own
   storage, and call the internet. It reads only files in its own folder and the folders
   below it (so a page at a project's top level can read the whole project), never hidden
@@ -332,7 +340,7 @@ administrators). On Linux, what the service prints to stderr goes to your journa
 | `logs/daemon.log` | Lifecycle and connection events (never terminal content or tokens) |
 | `logs/orchestrator.log` | Every call of the orchestrator, with its arguments, first messages included (never terminal content or tokens) |
 | `logs/service.log` | Mac only: errors the service printed, as launchd captured them |
-| `webview2/` | Windows only: the desktop window's browser profile. Its history keeps the address the window signed in with, UI token included, so it is as private as `config.json`; the cookie itself lasts only while the window is open |
+| `webview2/` | Windows only: the desktop window's browser profile. Its history keeps the address the window signed in with, UI token included, and the page's storage keeps the token too, so it is as private as `config.json` |
 | `desktop.json` | Windows only: the desktop window's size and position |
 
 ## If something leaks

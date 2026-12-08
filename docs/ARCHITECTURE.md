@@ -136,7 +136,9 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
   for terminal bytes. After `attached` or `reset` the client resets its terminal to the
   given size and writes every following binary frame in order.
-- Hub API (`/api`, UI cookie): machines CRUD and reconnect; the session calls the UI makes (create,
+- Hub API (`/api`, UI token: the page sends it in the `Authorization` header, and for a socket
+  as a second subprotocol, `UI_SOCKET_PROTOCOL`; no cookie, which a browser would send to every
+  port of 127.0.0.1; see `src/web/lib/signin.ts`): machines CRUD and reconnect; the session calls the UI makes (create,
   change, restart, terminate, archive, restore, delete, transcript, the terminal itself)
   and `fs`, passed on to the machine under `/api/machines/:mid/...`; `events` socket (full state, then per-machine updates);
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
@@ -201,8 +203,8 @@ name one or bring their own (`resume` in `config.json`).
    through for video, only the answer's headers are timed, and a viewer that leaves
    stops the read on the machine.
 
-Each preview is its own site, so the browser keeps the UI's cookie and storage away from
-it (see SECURITY.md). Images, video, PDFs and text are shown in the same frame, by the
+Each preview is its own site, so the browser keeps the UI's storage, and with it the UI's
+sign-in, away from it (see SECURITY.md). Images, video, PDFs and text are shown in the same frame, by the
 browser itself; the UI's own page loads nothing from a machine.
 
 ## The orchestrator

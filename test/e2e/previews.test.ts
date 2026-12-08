@@ -1,8 +1,8 @@
 // File previews in the real UI (headless Edge, real daemon): a path printed in a session's
 // terminal is clicked, the file opens in a pane beside the terminal (which keeps the keyboard),
 // and "Open in browser" opens the same address. The page is hostile: it tries to read the
-// UI's data, open a session, listen to its events. The service logs whether the sign-in
-// cookie came with those requests: it must never, while the page's own storage still works.
+// UI's data, open a session, listen to its events. The service logs whether a sign-in came
+// with those requests: it must never, while the page's own storage still works.
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Browser, Frame, Page } from 'playwright-core';
@@ -118,14 +118,15 @@ describe.skipIf(!browserTestsCanRun)('file previews in the UI (headless Edge)', 
     expect(results.module).toBe(42);
     expect(results.hidden).toBe(404);
 
-    // …and the service saw every attack arrive without the sign-in cookie, and refused it.
+    // …and the service saw every attack arrive without a sign-in, and refused it.
     const attacks = api.filter((e) => e.search.includes('probe=e2e'));
     expect(attacks.map((e) => e.search.replace(/^.*probe=/, '')).sort()).toEqual(expect.arrayContaining(['e2e-form', 'e2e-post', 'e2e-read', 'e2e-ws']));
     for (const e of attacks) {
-      expect(e.cookie, `${e.method} ${e.search}`).toBe(false);
+      expect(e.credential, `${e.method} ${e.search}`).toBe(false);
       expect(e.status, `${e.method} ${e.search}`).toBe(401);
     }
-    expect(api.some((e) => !e.search.includes('probe') && e.cookie)).toBe(true); // the UI's own calls do carry it
+    expect(api.some((e) => !e.search.includes('probe') && e.credential)).toBe(true); // the UI's own calls do carry it
+    expect(api.some((e) => e.method === 'WS' && !e.search.includes('probe') && e.credential && e.status === 101)).toBe(true); // its sockets too
     expect(ctx.daemon.sessions.list()).toHaveLength(1);
 
     // The terminal kept the keyboard.

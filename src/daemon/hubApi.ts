@@ -21,6 +21,7 @@ import {
   type RestartSessionRequest,
   previewKind,
   type TailnetPeer,
+  UI_SOCKET_PROTOCOL,
   type UpdateMachineRequest,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
@@ -187,7 +188,14 @@ export function createHubApi(deps: HubApiDeps) {
 
   // ------------------------------------------------------------------ websockets
 
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 4 * 1024 * 1024 });
+  // The page offers the UI token as a second subprotocol (UI_SOCKET_PROTOCOL): the answer names
+  // only the first, so the token is never sent back.
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: 4 * 1024 * 1024,
+    handleProtocols: (offered) => (offered.has(UI_SOCKET_PROTOCOL) ? UI_SOCKET_PROTOCOL : false),
+  });
 
   function handleEvents(ws: WebSocket): void {
     const send = (e: HubEvent) => {

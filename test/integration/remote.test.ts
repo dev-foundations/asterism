@@ -6,7 +6,7 @@ import { connect } from 'node:net';
 import path from 'node:path';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { encodePairingCode, type HostInfo, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
+import { UI_SOCKET_PROTOCOL, encodePairingCode, uiSocketCredential, type HostInfo, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
 import { requestJoin } from '../../src/daemon/join.ts';
 import { serviceProof } from '../../src/daemon/ownService.ts';
 import { TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
@@ -326,6 +326,39 @@ function rawRequest(port: number, method: string, target: string, headers: Recor
   });
 }
 
+/** A raw WebSocket upgrade with these headers: its HTTP status, and the subprotocol the answer names. */
+function upgradeWith(port: number, target: string, headers: Record<string, string>): Promise<{ status: string; protocol?: string }> {
+  return new Promise((resolve) => {
+    let data = '';
+    const sock = connect(port, '127.0.0.1', () => {
+      sock.write(
+        `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          Object.entries(headers)
+            .map(([k, v]) => `${k}: ${v}\r\n`)
+            .join('') +
+          'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+      );
+    });
+    const done = (result: { status: string; protocol?: string }) => {
+      clearTimeout(timer);
+      sock.destroy();
+      resolve(result);
+    };
+    const timer = setTimeout(() => done({ status: 'no answer' }), 3_000);
+    sock.on('data', (chunk) => {
+      data += chunk.toString();
+      const end = data.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const head = data.slice(0, end);
+      const status = /^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 'unreadable';
+      const protocol = /^sec-websocket-protocol:[ \t]*(.*)$/im.exec(head)?.[1]?.trim();
+      done(protocol === undefined ? { status } : { status, protocol });
+    });
+    sock.on('error', () => done({ status: 'socket error' }));
+    sock.on('close', () => done({ status: 'closed without an answer' }));
+  });
+}
+
 /** Sends a raw WebSocket upgrade request and returns the HTTP status code (or what happened instead). */
 function rawUpgrade(port: number, target: string, token?: string, origin?: string): Promise<string> {
   return new Promise((resolve) => {
@@ -398,28 +431,30 @@ describe('local UI security', () => {
     expect((await http(hub.daemon, 'GET', '/api/state')).status).toBe(200);
   });
 
-  test('sign-in sets an HttpOnly SameSite cookie and refuses a wrong token', async () => {
-    const bad = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=wrong`, { redirect: 'manual' });
-    expect(bad.status).toBe(401);
+  test('sign-in hands the token to the page and sets no cookie; the cookie of 0.8 and earlier signs nothing in', async () => {
+    const base = `http://127.0.0.1:${hub.daemon.port}`;
+    const token = hub.daemon.config.uiToken;
+    expect((await fetch(`${base}/auth/login?token=wrong`, { redirect: 'manual' })).status).toBe(401);
+    // A right link is answered with the page itself, which keeps the token (the page tests follow it).
     const good = await fetch(hub.daemon.loginUrl('/sessions'), { redirect: 'manual' });
-    expect(good.status).toBe(302);
-    expect(good.headers.get('location')).toBe('/sessions');
-    const cookie = good.headers.get('set-cookie') ?? '';
-    expect(cookie).toMatch(/HttpOnly/);
-    expect(cookie).toMatch(/SameSite=Strict/);
-    const withCookie = await fetch(`http://127.0.0.1:${hub.daemon.port}/api/state`, { headers: { cookie: cookie.split(';')[0]! } });
-    expect(withCookie.status).toBe(200);
-    const open = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=${encodeURIComponent(hub.daemon.config.uiToken)}&next=//evil.example`, {
-      redirect: 'manual',
-    });
-    expect(open.headers.get('location')).toBe('/');
-    // Browsers drop tabs and newlines from URLs, which would turn "/\t/evil.example" into "//evil.example".
-    for (const next of ['/%09/evil.example', '/%0A/evil.example', '/\\evil.example']) {
-      const tricky = await fetch(`http://127.0.0.1:${hub.daemon.port}/auth/login?token=${encodeURIComponent(hub.daemon.config.uiToken)}&next=${next}`, {
-        redirect: 'manual',
-      });
-      expect(tricky.headers.get('location')).toBe('/');
-    }
+    expect(good.status).toBe(200);
+    expect(good.headers.get('content-type')).toMatch(/^text\/html/);
+    expect(good.headers.get('cache-control')).toBe('no-store');
+    expect(await good.text()).toContain('<div id="root">');
+    // The one cookie set anywhere is the deletion of the one older versions signed in with.
+    const deletion = `asterism_ui_${hub.daemon.port}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
+    expect(good.headers.get('set-cookie')).toBe(deletion);
+    expect((await fetch(`${base}/`)).headers.get('set-cookie')).toBe(deletion);
+    // That cookie no longer signs in, over HTTP or WebSocket; the token in a header or a subprotocol does.
+    const cookie = `asterism_ui_${hub.daemon.port}=${encodeURIComponent(token)}`;
+    expect((await fetch(`${base}/api/state`, { headers: { cookie } })).status).toBe(401);
+    expect((await fetch(`${base}/api/state`, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    const events = (headers: Record<string, string>) => upgradeWith(hub.daemon.port, '/api/events', { Origin: base, ...headers });
+    expect(await events({ Cookie: cookie, 'Sec-WebSocket-Protocol': UI_SOCKET_PROTOCOL })).toEqual({ status: '401' });
+    expect(await events({ 'Sec-WebSocket-Protocol': `${UI_SOCKET_PROTOCOL}, ${uiSocketCredential('not-the-token-0123456789abcdefghijkl')}` })).toEqual({ status: '401' });
+    expect(await events({ 'Sec-WebSocket-Protocol': `${UI_SOCKET_PROTOCOL}, ${uiSocketCredential(token)}` })).toEqual({ status: '101', protocol: UI_SOCKET_PROTOCOL });
+    // The answer names that protocol only, never the token, even when the token is all that is offered.
+    expect(await events({ 'Sec-WebSocket-Protocol': uiSocketCredential(token) })).toEqual({ status: '101' });
   });
 
   test('malformed requests get 400, not an internal error', async () => {

@@ -8,7 +8,7 @@ import { APP_ID, type AccessGrant, type HostFeature, type JoinRequest } from '..
 import { AgentRegistry } from './agents.ts';
 import { ConfigUnreadableError, defaultDataDir, loadConfig, newToken, saveConfig, writeJsonAtomic, type DaemonConfig } from './config.ts';
 import { EnvProvider } from './env.ts';
-import { HttpError, bearerToken, parseCookies, readJsonBody, rejectUpgrade, safeEqual, sendError, sendJson } from './http.ts';
+import { HttpError, bearerToken, readJsonBody, rejectUpgrade, safeEqual, sendError, sendJson, socketToken } from './http.ts';
 import { createHostApi, windowsBuild } from './hostApi.ts';
 import { Hub } from './hub.ts';
 import { createHubApi } from './hubApi.ts';
@@ -54,7 +54,7 @@ export interface StartOptions {
   logLevel?: LogLevel;
   /** Write daemon.json so the desktop app can restart this daemon. */
   descriptor?: { entry: string; args: string[] };
-  /** Tests only: sees every UI API request (did the sign-in cookie arrive, and what was answered). */
+  /** Tests only: sees every UI API request (did it carry a sign-in, and what was answered). */
   observeApi?: (e: ApiObservation) => void;
   /** Tests only: the home folder whose ~/.claude and ~/.codex records are read (default: the user's). */
   agentHome?: string;
@@ -67,7 +67,8 @@ export interface ApiObservation {
   path: string;
   search: string;
   origin: string | null;
-  cookie: boolean;
+  /** It carried a token, right or wrong: in the Authorization header, or as a WebSocket subprotocol. */
+  credential: boolean;
   /** HTTP status, or the status a WebSocket upgrade was refused with (101 = accepted). */
   status: number;
 }
@@ -220,7 +221,9 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   });
 
   const webDir = findWebDir(opts.webDir);
-  const cookieName = () => `asterism_ui_${port}`;
+  // The cookie 0.8 and earlier signed the page in with: deleted wherever the page loads, since a
+  // browser sends a cookie for 127.0.0.1 to every port of it (see /auth/login).
+  const deleteOldCookie = () => `asterism_ui_${port}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
   const allowedHosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const allowedOrigins = () =>
     new Set([`http://127.0.0.1:${port}`, `http://localhost:${port}`, ...(opts.dev ? ['http://localhost:5173', 'http://127.0.0.1:5173'] : [])]);
@@ -228,8 +231,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   // ------------------------------------------------------------------ auth helpers
 
   const hostTokenOk = (req: IncomingMessage) => safeEqual(bearerToken(req), config.hostToken);
-  const uiOk = (req: IncomingMessage) => safeEqual(parseCookies(req)[cookieName()], config.uiToken) || safeEqual(bearerToken(req), config.uiToken);
-  // Browsers attach cookies to cross-site WebSockets; Origin is what tells them apart.
+  // The page sends the UI token itself (signin.ts in the page): a header, or a WebSocket subprotocol.
+  const uiOk = (req: IncomingMessage) => safeEqual(bearerToken(req), config.uiToken) || safeEqual(socketToken(req), config.uiToken);
+  const carriesToken = (req: IncomingMessage) => bearerToken(req) !== undefined || socketToken(req) !== undefined;
+  // A page of another site has no token to send; its Origin refuses it all the same.
   const originOk = (req: IncomingMessage) => !req.headers.origin || allowedOrigins().has(req.headers.origin);
   // Rejecting foreign Host headers defeats DNS-rebinding pages that resolve to 127.0.0.1.
   const hostHeaderOk = (req: IncomingMessage) => allowedHosts().has((req.headers.host ?? '').toLowerCase());
@@ -246,7 +251,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     res.end(html);
   }
 
-  function serveStatic(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  function serveStatic(req: IncomingMessage, res: ServerResponse, url: URL, extraHeaders: Record<string, string> = {}): void {
     if (req.method !== 'GET' && req.method !== 'HEAD') return sendError(res, new HttpError(405, 'Method not allowed'));
     if (!webDir) return sendHtml(res, 503, 'UI not built', 'Run <code>npm run build</code> (or <code>npm run dev:web</code> for development).');
     let rel: string;
@@ -280,8 +285,9 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
         // Previews are framed from their own site (see previews.ts); nothing else is.
         `frame-src 'self'${previewServer.port ? ` http://*.localhost:${previewServer.port}` : ''}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
       headers['x-frame-options'] = 'DENY';
+      headers['set-cookie'] = deleteOldCookie();
     }
-    res.writeHead(200, headers);
+    res.writeHead(200, { ...headers, ...extraHeaders });
     if (req.method === 'HEAD') return void res.end();
     // pipeline: a read error (file replaced during an update) or an aborted download closes both
     // ends instead of throwing or keeping the file open.
@@ -313,21 +319,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       if (!safeEqual(url.searchParams.get('token') ?? undefined, config.uiToken)) {
         return sendHtml(res, 401, 'Sign-in link not valid', 'Open Asterism from the desktop app, or run <code>asterism open</code>.');
       }
-      const next = url.searchParams.get('next') ?? '/';
-      // A path on this site only. Browsers drop tabs and newlines and read "\" as "/", so
-      // "/\t/evil.example" would otherwise become "//evil.example".
-      const safeNext = /^\/(?![/\\])/.test(next) && !/[\x00-\x1f\\]/.test(next) ? next : '/';
-      res.writeHead(302, {
-        'set-cookie': `${cookieName()}=${encodeURIComponent(config.uiToken)}; HttpOnly; SameSite=Strict; Path=/`,
-        location: safeNext,
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-      });
-      return void res.end();
-    }
-    if (p === '/auth/logout') {
-      res.writeHead(302, { 'set-cookie': `${cookieName()}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`, location: '/' });
-      return void res.end();
+      // The page itself, which keeps the token in its own storage and sends it with each request
+      // (signin.ts in the page), then shows "next". No cookie: a browser sends a cookie for
+      // 127.0.0.1 to every port of it, so to any other program that listens there.
+      return serveStatic(req, res, new URL('/', url), { 'cache-control': 'no-store' });
     }
     if (p.startsWith('/host/v1/')) {
       if (!hostTokenOk(req)) return sendError(res, new HttpError(401, 'Missing or invalid host token'));
@@ -336,8 +331,8 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     }
     if (p.startsWith('/api/')) {
       if (opts.observeApi) {
-        const cookie = parseCookies(req)[cookieName()] !== undefined;
-        res.on('finish', () => opts.observeApi!({ method: req.method ?? '', path: p, search: url.search, origin: req.headers.origin ?? null, cookie, status: res.statusCode }));
+        const credential = carriesToken(req);
+        res.on('finish', () => opts.observeApi!({ method: req.method ?? '', path: p, search: url.search, origin: req.headers.origin ?? null, credential, status: res.statusCode }));
       }
       if (!uiOk(req)) return sendError(res, new HttpError(401, 'Not signed in', 'signed-out'));
       if (req.method !== 'GET' && req.method !== 'HEAD' && !originOk(req)) return sendError(res, new HttpError(403, 'Cross-origin request refused'));
@@ -370,7 +365,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
     }
     if (url.pathname.startsWith('/api/')) {
       const observe = (status: number) =>
-        opts.observeApi?.({ method: 'WS', path: url.pathname, search: url.search, origin: req.headers.origin ?? null, cookie: parseCookies(req)[cookieName()] !== undefined, status });
+        opts.observeApi?.({ method: 'WS', path: url.pathname, search: url.search, origin: req.headers.origin ?? null, credential: carriesToken(req), status });
       if (!uiOk(req)) return observe(401), rejectUpgrade(socket, 401, 'Not signed in');
       if (!originOk(req)) return observe(403), rejectUpgrade(socket, 403, 'Cross-origin WebSocket refused');
       observe(101);

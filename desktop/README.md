@@ -32,8 +32,8 @@ Building needs the .NET 10 SDK.
   `"app": "asterism"` and `"proof"`: the lowercase hex HMAC-SHA256 of `asterism-healthz-v1:{challenge}`, keyed with
   the UTF-8 `uiToken` (`ServiceProof.cs`, the same as `src/daemon/ownService.ts`). Only this account's service can
   make it, so the window signs in to nothing else.
-- **Sign-in:** the window navigates to `/auth/login?token={uiToken}&next=%2F`; the daemon sets an HttpOnly cookie and
-  redirects to `/`.
+- **Sign-in:** the window navigates to `/auth/login?token={uiToken}&next=%2F`; the daemon answers with the page, which
+  keeps the token in its own storage (in the `webview2` profile), sends it with each request, and shows `/`.
 - **Page to host messages** (`window.chrome.webview.postMessage(obj)`; unknown types are ignored):
   - `{ "type": "attention", "active": true, "count": 2 }`: flashes the taskbar button while the window is in the
     background (`active: false` stops it).

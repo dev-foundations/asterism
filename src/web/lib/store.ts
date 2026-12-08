@@ -13,7 +13,7 @@ import {
   type PreviewInfo,
   type SessionInfo,
 } from '../../shared/protocol.ts';
-import { ApiError, api, type HubConnection } from './api.ts';
+import { ApiError, api, signedIn, type HubConnection } from './api.ts';
 import { notify, setAttention, copyText } from './desktop.ts';
 import { MACHINE_LABEL, exitLabel } from './format.ts';
 import { clampFont, loadSettings, saveSettings, type Settings } from './settings.ts';
@@ -878,8 +878,8 @@ function saveWorkspaceNow(keepalive = false): void {
   const { tabs, activeTabId } = get();
   void fetch('/api/workspace', {
     method: 'PUT',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
+    credentials: 'omit',
+    headers: signedIn({ 'content-type': 'application/json' }),
     body: JSON.stringify({ version: 1, tabs, activeTabId }),
     keepalive,
   }).catch(() => undefined);

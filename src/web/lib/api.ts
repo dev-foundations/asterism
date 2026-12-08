@@ -15,6 +15,8 @@ import type {
   UpdateMachineRequest,
   UpdateSessionRequest,
 } from '../../shared/protocol.ts';
+import { UI_SOCKET_PROTOCOL, uiSocketCredential } from '../../shared/protocol.ts';
+import { uiToken } from './signin.ts';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -27,13 +29,19 @@ export class ApiError extends Error {
   }
 }
 
+/** The headers that sign a request in: the page sends its token itself, and no cookie signs in. */
+export function signedIn(headers: Record<string, string> = {}): Record<string, string> {
+  const token = uiToken();
+  return token ? { ...headers, authorization: `Bearer ${token}` } : headers;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      credentials: 'same-origin',
-      headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+      credentials: 'omit',
+      headers: signedIn(body !== undefined ? { 'content-type': 'application/json' } : {}),
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -83,8 +91,11 @@ export const api = {
   hideFromOrchestrator: (req: HideRequest) => request<OrchestratorView>('PUT', '/api/orchestrator/hidden', req),
 };
 
-export function wsUrl(path: string): string {
-  return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`;
+/** A socket to the service, signed in: the token goes as a second subprotocol, see UI_SOCKET_PROTOCOL. */
+export function openSocket(path: string): WebSocket {
+  const token = uiToken();
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`;
+  return new WebSocket(url, token ? [UI_SOCKET_PROTOCOL, uiSocketCredential(token)] : [UI_SOCKET_PROTOCOL]);
 }
 
 export function attachPath(machineId: string, sessionId: string, size?: { cols: number; rows: number }): string {
@@ -103,7 +114,7 @@ export function connectEvents(onEvent: (e: HubEvent) => void, onStatus: (s: HubC
   const open = () => {
     if (stopped) return;
     onStatus('connecting');
-    const sock = new WebSocket(wsUrl('/api/events'));
+    const sock = openSocket('/api/events');
     ws = sock;
     sock.onopen = () => {
       attempt = 0;

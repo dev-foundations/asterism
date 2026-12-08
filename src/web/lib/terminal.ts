@@ -5,7 +5,7 @@ import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import type { AttachClientMessage, AttachServerMessage } from '../../shared/protocol.ts';
-import { attachPath, wsUrl } from './api.ts';
+import { attachPath, openSocket } from './api.ts';
 import { copyText, openExternal } from './desktop.ts';
 import { fileLinkProvider } from './fileLinks.ts';
 import { TERMINAL_THEMES, type Settings } from './settings.ts';
@@ -218,7 +218,7 @@ export class TerminalController {
     if (this.disposed) return;
     this.retryTimer = undefined;
     if (this.snap.state !== 'live') this.update({ state: this.attempt === 0 && this.snap.cols === 0 ? 'connecting' : 'reconnecting' });
-    const ws = new WebSocket(wsUrl(attachPath(this.ref.machineId, this.ref.sessionId, this.desired)));
+    const ws = openSocket(attachPath(this.ref.machineId, this.ref.sessionId, this.desired));
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onmessage = (ev) => {

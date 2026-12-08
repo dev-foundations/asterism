@@ -1,3 +1,5 @@
+// First: it settles the address (a sign-in link) before any other module reads it.
+import './lib/signin.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.tsx';

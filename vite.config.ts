@@ -21,7 +21,7 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api': { target: daemon, changeOrigin: true, ws: true },
-      '/auth': { target: daemon, changeOrigin: true },
+      // Not /auth: the sign-in link is the page's own (src/web/lib/signin.ts), served here.
       '/healthz': { target: daemon, changeOrigin: true },
     },
   },

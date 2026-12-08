@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import { UI_SOCKET_TOKEN_PREFIX } from '../shared/protocol.ts';
 
 export class HttpError extends Error {
   readonly status: number;
@@ -183,19 +184,16 @@ export function bearerToken(req: IncomingMessage): string | undefined {
   return m ? m[1]!.trim() : undefined;
 }
 
-export function parseCookies(req: IncomingMessage): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const part of (req.headers.cookie ?? '').split(';')) {
-    const i = part.indexOf('=');
-    if (i <= 0) continue;
-    const k = part.slice(0, i).trim();
-    try {
-      out[k] = decodeURIComponent(part.slice(i + 1).trim());
-    } catch {
-      out[k] = part.slice(i + 1).trim();
-    }
+/** The token a page's WebSocket offers as a subprotocol (`uiSocketCredential`), if it offers one. */
+export function socketToken(req: IncomingMessage): string | undefined {
+  for (const offered of (req.headers['sec-websocket-protocol'] ?? '').split(',')) {
+    const p = offered.trim();
+    if (!p.startsWith(UI_SOCKET_TOKEN_PREFIX)) continue;
+    const hex = p.slice(UI_SOCKET_TOKEN_PREFIX.length);
+    if (!hex || !/^(?:[0-9a-f]{2})+$/.test(hex)) return undefined;
+    return Buffer.from(hex, 'hex').toString('utf8');
   }
-  return out;
+  return undefined;
 }
 
 /** Rejects a WebSocket upgrade with a plain HTTP response. */

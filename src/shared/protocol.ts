@@ -7,6 +7,19 @@ export const APP_NAME = 'Asterism';
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7420;
 
+/**
+ * The page signs in to the hub API with the UI token in a header, and a browser cannot add a
+ * header to a WebSocket: so its sockets offer two subprotocols, this one, which is the one the
+ * service answers with, and the token's (`uiSocketCredential`), which it never echoes.
+ */
+export const UI_SOCKET_PROTOCOL = 'asterism';
+export const UI_SOCKET_TOKEN_PREFIX = 'asterism.token.';
+
+/** The token as a subprotocol: hex of its UTF-8, since a subprotocol allows few characters. */
+export function uiSocketCredential(token: string): string {
+  return UI_SOCKET_TOKEN_PREFIX + Array.from(new TextEncoder().encode(token), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 // ---------------------------------------------------------------- agents & hosts
 
 export type AgentKind = 'agent' | 'shell';

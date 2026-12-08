@@ -35,6 +35,14 @@
 - For other hubs and tools: `GET /host/v1/sessions/:id/screen?lines=N` returns the last
   lines a session shows as text, and `POST /host/v1/sessions` takes `prompt`, an agent's
   first message (features `screen` and `prompt`).
+- **Security: the page no longer signs in with a cookie.** The cookie that 0.8 and earlier
+  signed the page in with held the UI token itself, and a browser sends a cookie for
+  `127.0.0.1` to every port of it: any program on this computer that the browser opened on
+  another port received the token that opens your sessions (a development server, a port
+  that a container or WSL publishes, another account's program). The page now keeps the
+  token in its own storage, which the browser keeps apart for each port, and sends it with
+  each request. A browser tab signed in by an older version asks once more: open it from
+  the desktop app or run `asterism open`. The desktop window signs in as before.
 - Fix, on Windows: **arguments for an agent installed as a batch file reach it as
   written.** An npm `claude.cmd` or `codex.cmd` is started through `cmd.exe`, which reads
   the command line before the program does. An argument with a quote in it (from *Advanced
