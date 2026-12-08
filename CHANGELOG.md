@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.1 — 2026-12-07
+
+- **Several Windows accounts on one PC.** Each account can install its own Asterism: the
+  sign-in task is named for the account (**Asterism (*account*)**), its firewall rule is
+  found by the `node.exe` it admits rather than by name, and installing, updating or
+  uninstalling for one account leaves the others' alone. Until now a second account's
+  install stopped halfway with *Access is denied* (the first account's task had the same
+  name), and uninstalling for one account removed the other's firewall rule. One account
+  at a time can run it on a port: while another account's service holds it, `install.ps1`
+  says so and changes nothing, instead of offering to stop it and failing 30 seconds
+  later. See INSTALL.md, *Several Windows accounts on one PC*.
+- Updating from 0.8.0 or earlier renames this account's sign-in task. A firewall rule that
+  already admits the installed copy is kept under its old name, so there is no
+  administrator prompt.
+
 ## 0.8.0 — 2026-12-05
 
 Also brings everything listed under 0.7.0 below, which was not released on its own.

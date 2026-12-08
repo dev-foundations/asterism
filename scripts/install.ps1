@@ -13,6 +13,9 @@
   entry and the `asterism` command, starts the service and prints the name to add this PC
   with from another one.
 
+  Each Windows account installs its own copy: the task and the firewall rule are this
+  account's, and other accounts' are left alone. One account at a time can run it on a port.
+
 .PARAMETER Hub
   Optional. A PC that should list this one right away (its name in Tailscale, e.g. davinci),
   for a machine nobody will sit at. Usually you add machines from the app instead.
@@ -50,12 +53,16 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $src = $PSScriptRoot
 $dataDir = if ($env:ASTERISM_HOME) { $env:ASTERISM_HOME } else { Join-Path $env:LOCALAPPDATA 'Asterism' }
-$taskName = 'Asterism'
-$ruleName = 'Asterism (Tailscale only)'
+# Named for this account, so that every account on the PC can install its own.
+$taskName = "Asterism ($env:USERNAME)"
+$legacyTaskName = 'Asterism' # 0.8.0 and earlier: one name for every account
+$ruleName = "Asterism ($env:USERNAME, Tailscale only)"
 $node = Join-Path $InstallDir 'runtime\node.exe'
 $main = Join-Path $InstallDir 'app\dist\daemon\main.js'
+$runtimeRoot = [IO.Path]::GetFullPath((Join-Path $InstallDir 'runtime')).TrimEnd('\') + '\'
 $cfgPath = Join-Path $dataDir 'config.json'
 $utf8 = New-Object System.Text.UTF8Encoding $false
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
 
 function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Info([string]$m) { Write-Host "    $m" }
@@ -66,6 +73,32 @@ function Read-Config {
   # -Encoding UTF8: Windows PowerShell 5.1 would read the BOM-less file as ANSI and mangle non-ASCII text.
   if (Test-Path $cfgPath) { try { return Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { } }
   return $null
+}
+# This account's sign-in tasks: the one named for it, and one from 0.8.0 or earlier ('Asterism')
+# that runs as this account. Another account's task is left alone (a standard token does not even
+# see it).
+function Get-OwnTasks {
+  @(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) +
+  @(Get-ScheduledTask -TaskName $legacyTaskName -ErrorAction SilentlyContinue | Where-Object {
+      $id = $_.Principal.UserId
+      $id -and ($id -ieq $env:USERNAME -or $id -ieq "$env:USERDOMAIN\$env:USERNAME" -or $id -ieq $me.User.Value)
+    })
+}
+# This account's firewall rules: the ones for its own node.exe, whatever their name.
+function Get-OwnFirewallRules {
+  @(Get-NetFirewallApplicationFilter -Program $node -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue)
+}
+# Is the Asterism answering on this port another one than this account's (most likely another
+# Windows account signed in on this PC)? Each service records its process in daemon.json once it
+# listens, so the process holding the port tells.
+function Test-ForeignService([int]$p) {
+  if (-not (Test-Daemon $p)) { return $false }
+  $listener = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $listener) { return $false }
+  $recorded = try { [int](Get-Content (Join-Path $dataDir 'daemon.json') -Raw -Encoding UTF8 | ConvertFrom-Json).pid } catch { 0 }
+  if ($recorded) { return $listener.OwningProcess -ne $recorded }
+  $proc = Get-Process -Id $listener.OwningProcess -ErrorAction SilentlyContinue
+  return -not ($proc -and $proc.Path -and $proc.Path.StartsWith($runtimeRoot, [StringComparison]::OrdinalIgnoreCase))
 }
 
 # ------------------------------------------------------------------ checks
@@ -131,7 +164,13 @@ if ($oldTask -or (Test-Path $oldInstall)) {
 # ------------------------------------------------------------------ stop a running copy (update)
 $cfg = Read-Config
 $currentPort = if ($cfg -and $cfg.port) { [int]$cfg.port } else { 7420 }
-if (Test-Daemon $currentPort) {
+# Another account's service is not ours to stop, and this one could not listen beside it.
+$newPort = if ($Port -gt 0) { $Port } else { $currentPort }
+if (Test-ForeignService $newPort) {
+  $other = if ($newPort -eq 7430) { 7440 } else { 7430 }
+  throw "Port $newPort is used by an Asterism that is not this account's, most likely another Windows account's signed in on this PC. One account at a time can use a port: sign that account out and run install.ps1 again, or give this account its own port (install.ps1 -Port $other). Nothing was changed."
+}
+if ((Test-Daemon $currentPort) -and -not (Test-ForeignService $currentPort)) {
   if (-not $Force) {
     $answer = Read-Host 'Asterism is running. Updating restarts it and ends the sessions running on this PC. Continue? [y/N]'
     if ($answer -notmatch '^(y|yes|s|si)$') { throw 'Cancelled; nothing was changed.' }
@@ -144,8 +183,7 @@ if (Test-Daemon $currentPort) {
   if (Test-Daemon $currentPort) {
     # Still answering: end the service started from this install folder (its sessions end with it,
     # which the person has just agreed to).
-    $runtime = [IO.Path]::GetFullPath((Join-Path $InstallDir 'runtime')).TrimEnd('\') + '\'
-    $service = Get-Process -Name 'node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($runtime, [StringComparison]::OrdinalIgnoreCase) }
+    $service = Get-Process -Name 'node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($runtimeRoot, [StringComparison]::OrdinalIgnoreCase) }
     if ($service) {
       Info 'The service did not stop in time; ending it.'
       $service | Stop-Process -Force
@@ -155,7 +193,7 @@ if (Test-Daemon $currentPort) {
     if (Test-Daemon $currentPort) { throw "Another Asterism, not started from $InstallDir, is using port $currentPort. Stop it and try again; the installed files were not changed." }
   }
 }
-Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue
+Get-OwnTasks | Stop-ScheduledTask -ErrorAction SilentlyContinue
 
 # ------------------------------------------------------------------ files
 Step "Installing to $InstallDir"
@@ -212,29 +250,31 @@ if (-not $NoAutostart) {
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
     -Description 'Starts the Asterism service for this user. Sessions run as this user, in this sign-in session.' -Force | Out-Null
+  # Once the task under this account's name is in place, the one from 0.8.0 or earlier goes.
+  Get-OwnTasks | Where-Object { $_.TaskName -eq $legacyTaskName } | Unregister-ScheduledTask -Confirm:$false
   Info "Task '$taskName' starts the service when $user signs in"
 }
 
 # ------------------------------------------------------------------ firewall (Tailscale only)
 if ($cfg.bindTailscale -and -not $NoFirewall) {
   Step 'Allowing the service port from Tailscale addresses only'
-  $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-  $ok = $false
-  if ($existing) {
-    $portFilter = $existing | Get-NetFirewallPortFilter
-    $appFilter = $existing | Get-NetFirewallApplicationFilter
-    $ok = ($portFilter.LocalPort -eq "$port") -and ($appFilter.Program -eq $node)
-  }
+  # Rules are found by the program they admit, never by name: every account on this PC has its
+  # own node.exe and its own rule. A correct one is kept whatever its name (0.8.0 and earlier
+  # named it 'Asterism (Tailscale only)'), so an update asks for nothing.
+  $own = @(Get-OwnFirewallRules)
+  $ok = ($own.Count -eq 1) -and ("$($own[0].Action)" -eq 'Allow') -and ("$($own[0].Direction)" -eq 'Inbound') -and
+    ("$($own[0].Enabled)" -eq 'True') -and ((($own[0] | Get-NetFirewallPortFilter).LocalPort) -eq "$port")
   if ($ok) {
-    Info 'Firewall rule already in place'
+    Info "Firewall rule already in place ('$($own[0].DisplayName)')"
   } else {
-    # Block rules for this node.exe (created when someone clicks Cancel on a Windows
-    # firewall alert) would override the allow rule, so they are removed too.
-    $nodeQuoted = $node -replace "'", "''" # a profile such as C:\Users\O'Brien
-    $cmd = "Get-NetFirewallApplicationFilter -Program '$nodeQuoted' -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { `$_.Action -eq 'Block' } | Remove-NetFirewallRule; " +
-      "Remove-NetFirewallRule -DisplayName '$ruleName' -ErrorAction SilentlyContinue; " +
-      "Remove-NetFirewallRule -DisplayName 'Agent Control Center (Tailscale only)' -ErrorAction SilentlyContinue; " +
-      "New-NetFirewallRule -DisplayName '$ruleName' -Description 'Asterism: inbound TCP $port from Tailscale (100.64.0.0/10) only.' " +
+    # Every rule for this node.exe is replaced: one with another port, and block rules (created
+    # when someone clicks Cancel on a Windows firewall alert), which would override the allow
+    # rule. So is the rule of Agent Control Center (the former name) for its own node.exe.
+    $q = { param($s) $s -replace "'", "''" } # a profile such as C:\Users\O'Brien
+    $nodeQuoted = & $q $node
+    $oldNodeQuoted = & $q (Join-Path $oldInstall 'runtime\node.exe')
+    $cmd = "Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { `$_.Program -in @('$nodeQuoted', '$oldNodeQuoted') } | Get-NetFirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule; " +
+      "New-NetFirewallRule -DisplayName '$(& $q $ruleName)' -Description 'Asterism of $(& $q $env:USERNAME): inbound TCP $port from Tailscale (100.64.0.0/10) only.' " +
       "-Direction Inbound -Action Allow -Protocol TCP -LocalPort $port -RemoteAddress 100.64.0.0/10 -Program '$nodeQuoted' -Profile Any | Out-Null"
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     try {
@@ -246,7 +286,7 @@ if ($cfg.bindTailscale -and -not $NoFirewall) {
     } catch {
       Write-Warning "Firewall rule not created ($($_.Exception.Message))."
     }
-    if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) { Info "Rule '$ruleName' created" }
+    if (Get-OwnFirewallRules | Where-Object { "$($_.Action)" -eq 'Allow' }) { Info "Rule '$ruleName' created" }
     else { Write-Warning "Other machines cannot reach this PC until the rule exists. Re-run install.ps1 and approve the prompt." }
   }
 }

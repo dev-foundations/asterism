@@ -52,7 +52,7 @@ What the installer does:
 
 - copies the app to `%LOCALAPPDATA%\Programs\Asterism`;
 - keeps settings, tokens and logs in `%LOCALAPPDATA%\Asterism`;
-- registers a scheduled task **Asterism** that starts the service when *you*
+- registers a scheduled task **Asterism (*your account*)** that starts the service when *you*
   sign in. It runs as your user (not SYSTEM, not elevated), so each CLI sees exactly
   what it sees in your terminal: your PATH, your login, your config;
 - adds `asterism` to your user PATH and a Start menu entry;
@@ -62,11 +62,28 @@ Options: `-InstallDir <folder>` (give `uninstall.ps1` the same `-InstallDir`), `
 `-LocalOnly`, `-Hub <pc>` (section 3), `-NoFirewall`, `-NoAutostart`, `-NoShortcuts`,
 `-NoPath`, `-Force` (do not ask before stopping a running service during an update).
 
+### Several Windows accounts on one PC
+
+Each account that should run agents installs Asterism itself, signed in as that account. It
+gets its own copy, settings, sign-in task and firewall rule, and installing, updating or
+uninstalling it leaves the other accounts' Asterism alone.
+
+- One account at a time can run it on a port. While another account's service holds the
+  port (switching users keeps that account signed in, and its service running),
+  `install.ps1` says so and changes nothing, and this account's service cannot start. To
+  run both at once, give one of them its own port (`install.ps1 -Port 7430`) and add it to
+  the PC you work from with `asterism join <pc>` from that account: a name typed in **Add
+  machine** reaches port 7420 only.
+- The Tailscale identity check knows devices and their Tailscale users, not Windows
+  accounts: by default every account's Asterism on the PC accepts the devices of the
+  Tailscale user the PC is signed in with. On a PC shared by different people, see
+  `tailscale.identityCheck` in SECURITY.md.
+
 ## 3. Install on a remote PC
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.8.0-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.8.1-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -108,9 +125,9 @@ app running and signed in with the same account as the PC you work from:
    on the [releases page](https://github.com/dev-foundations/asterism/releases)):
    ```bash
    cd ~/Downloads
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.0/Asterism-0.8.0-macos-arm64.tar.gz
-   tar -xzf Asterism-0.8.0-macos-arm64.tar.gz
-   bash Asterism-0.8.0-macos-arm64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.1/Asterism-0.8.1-macos-arm64.tar.gz
+   tar -xzf Asterism-0.8.1-macos-arm64.tar.gz
+   bash Asterism-0.8.1-macos-arm64/install.sh
    ```
    No administrator password is needed. A copy downloaded with a browser works too:
    the installer removes the quarantine mark from what it installs. At the end it prints
@@ -174,9 +191,9 @@ distributions install the same way. Alpine (musl) is not supported.
    do it later from a session in Asterism: the sign-in link opens on the PC you work from.
 4. Download and install the release (`linux-arm64` on Arm servers):
    ```bash
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.0/Asterism-0.8.0-linux-x64.tar.gz
-   tar -xzf Asterism-0.8.0-linux-x64.tar.gz
-   bash Asterism-0.8.0-linux-x64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.1/Asterism-0.8.1-linux-x64.tar.gz
+   tar -xzf Asterism-0.8.1-linux-x64.tar.gz
+   bash Asterism-0.8.1-linux-x64/install.sh
    ```
    Without `sudo`: the installer refuses it. At the end it prints the name to use on the PC
    you work from.
@@ -320,7 +337,9 @@ release folder (the installed copy refuses to update itself). Close the Asterism
 first: the installer will not replace the app while it runs. It stops the
 running service first; sessions on that PC end and show as stopped. **Resume** continues
 each Claude Code or Codex conversation (sessions started before 0.7.0 open the agent's
-list instead). Settings, tokens and paired machines are kept.
+list instead). Settings, tokens and paired machines are kept. Updating from 0.8.0 or
+earlier renames the sign-in task from **Asterism** to **Asterism (*your account*)**; the
+firewall rule is kept under its old name, so there is no administrator prompt.
 
 Coming from **Agent Control Center 0.1** (Asterism's former name)? Run the new
 `install.ps1` the same way: it removes the old service, sign-in task, Start menu entry,
@@ -395,7 +414,7 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 
 | Symptom | What to check |
 |---|---|
-| Machine shows **Offline** | Is the remote PC on and signed in? `tailscale status` on both. Is the service running there (`asterism status`)? Does the firewall rule exist (`Get-NetFirewallRule -DisplayName 'Asterism (Tailscale only)'`)? If the administrator prompt was declined during install, re-run `install.ps1 -Force` from the extracted release folder and approve it. That also removes *block* rules Windows adds when someone clicks Cancel on a firewall alert for "Node.js JavaScript Runtime"; those would otherwise override the allow rule |
+| Machine shows **Offline** | Is the remote PC on and signed in? `tailscale status` on both. Is the service running there (`asterism status`)? Does the firewall rule exist (`Get-NetFirewallRule -DisplayName 'Asterism*'`)? If the administrator prompt was declined during install, re-run `install.ps1 -Force` from the extracted release folder and approve it. That also removes *block* rules Windows adds when someone clicks Cancel on a firewall alert for "Node.js JavaScript Runtime"; those would otherwise override the allow rule |
 | Machine shows **Access denied** | The token changed (`asterism rotate-token`, reinstall with removed data): pair again, or paste the new token in the machine's details. The error also explains a Tailscale identity refusal. See `tailscale.identityCheck` in SECURITY.md |
 | "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`; on a Mac or Linux, `install.sh --port 7431`) |
 | A file link says **Previews are not available right now** | Previews use the next port (7421) on this computer only, and another program has it. `daemon.log` says so; Asterism retries every 30 seconds. To move them, set `"previewPort"` in `config.json` and restart the service |

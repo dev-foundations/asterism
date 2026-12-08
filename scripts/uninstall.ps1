@@ -3,6 +3,7 @@
   Removes Asterism for the current user: stops the service (ending its
   sessions), removes the sign-in task, firewall rule, Start menu entry, PATH entry and
   program files. Settings, tokens and machine list stay unless -RemoveData is given.
+  Other Windows accounts' Asterism on this PC is left alone.
 #>
 [CmdletBinding()]
 param(
@@ -12,28 +13,43 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $dataDir = if ($env:ASTERISM_HOME) { $env:ASTERISM_HOME } else { Join-Path $env:LOCALAPPDATA 'Asterism' }
-$taskName = 'Asterism'
-$ruleName = 'Asterism (Tailscale only)'
+$taskName = "Asterism ($env:USERNAME)"
+$legacyTaskName = 'Asterism' # 0.8.0 and earlier: one name for every account
 $node = Join-Path $InstallDir 'runtime\node.exe'
 $main = Join-Path $InstallDir 'app\dist\daemon\main.js'
+$me = [Security.Principal.WindowsIdentity]::GetCurrent()
 
 function Step([string]$m) { Write-Host "==> $m" -ForegroundColor Cyan }
+# This account's sign-in tasks: the one named for it, and one from 0.8.0 or earlier ('Asterism')
+# that runs as this account. Another account's task is left alone.
+function Get-OwnTasks {
+  @(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) +
+  @(Get-ScheduledTask -TaskName $legacyTaskName -ErrorAction SilentlyContinue | Where-Object {
+      $id = $_.Principal.UserId
+      $id -and ($id -ieq $env:USERNAME -or $id -ieq "$env:USERDOMAIN\$env:USERNAME" -or $id -ieq $me.User.Value)
+    })
+}
 
 Set-Location $env:TEMP
 
 Step 'Stopping the service'
 if ((Test-Path $node) -and (Test-Path $main)) { & $node $main stop | Out-Null }
-Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue
+Get-OwnTasks | Stop-ScheduledTask -ErrorAction SilentlyContinue
 # Anything still running from the install folder (e.g. the desktop window).
 Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force -ErrorAction SilentlyContinue
 
 Step 'Removing the sign-in task'
-Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+Get-OwnTasks | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue
 
-if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) {
+# This account's firewall rules are the ones for its own node.exe, whatever their name; another
+# account's rule admits that account's node.exe and stays.
+$rules = @(Get-NetFirewallApplicationFilter -Program $node -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue)
+if ($rules) {
   Step 'Removing the firewall rule (administrator approval)'
-  $cmd = "Remove-NetFirewallRule -DisplayName '$ruleName'"
-  try { Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $cmd } catch { Write-Warning "Remove the firewall rule '$ruleName' manually." }
+  $nodeQuoted = $node -replace "'", "''" # a profile such as C:\Users\O'Brien
+  $cmd = "Get-NetFirewallApplicationFilter -Program '$nodeQuoted' -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
+  try { Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $cmd }
+  catch { Write-Warning "Remove the firewall rule '$($rules[0].DisplayName)' manually." }
 }
 
 Step 'Removing the Start menu entry and PATH entry'

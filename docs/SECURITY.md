@@ -27,7 +27,8 @@ uses like a password for that machine.
 | Previews | `127.0.0.1:7421` and `[::1]:7421` (`previewPort`, default port + 1) | Files of the folders you preview, read-only, at `http://p<label>.localhost:7421/` | Programs on this computer that know a preview's address, while it is active (see below) |
 
 Nothing listens on the LAN or public interfaces. On Windows the installer's firewall rule
-admits the port only from `100.64.0.0/10`, and only for the bundled `node.exe`. On a Mac
+admits the port only from `100.64.0.0/10`, and only for the bundled `node.exe` of the
+account that installed it. On a Mac
 `install.sh` adds no firewall rule: the remote listener is bound to the Tailscale address
 alone, and every caller is checked as below (if the macOS firewall is on, it asks once
 whether `node` may accept incoming connections). On Linux `install.sh` adds no firewall
@@ -185,3 +186,8 @@ administrators). On Linux, what the service prints to stderr goes to your journa
   can no longer tell it to.
 - **Shared tailnet**: keep `identityCheck` on `same-user` or use an allow-list, and use
   Tailscale ACLs to limit who can reach port 7420.
+- **A Windows PC shared by different people**: each account runs its own Asterism, but
+  the identity check sees Tailscale devices and users, not Windows accounts. With
+  `same-user`, every account's Asterism accepts the devices of the Tailscale user the PC
+  is signed in with. An account whose agents that person should not drive sets
+  `identityCheck` to `allowlist` with its own logins in `allowedLogins`, or `-LocalOnly`.

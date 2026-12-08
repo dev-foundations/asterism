@@ -55,9 +55,9 @@ Build the releases once, then install them on every machine:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.8.0-win-x64.zip
-npm run package:mac      # -> release\Asterism-0.8.0-macos-arm64.tar.gz (builds on Windows too)
-npm run package:linux    # -> release\Asterism-0.8.0-linux-x64.tar.gz and -linux-arm64 (needs Docker)
+npm run package          # -> release\Asterism-0.8.1-win-x64.zip
+npm run package:mac      # -> release\Asterism-0.8.1-macos-arm64.tar.gz (builds on Windows too)
+npm run package:linux    # -> release\Asterism-0.8.1-linux-x64.tar.gz and -linux-arm64 (needs Docker)
 ```
 
 On each Windows PC, unzip the release and run:
@@ -69,16 +69,16 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 On each Mac (Apple Silicon, macOS 13.5 or later), in Terminal:
 
 ```bash
-tar -xzf Asterism-0.8.0-macos-arm64.tar.gz
-bash Asterism-0.8.0-macos-arm64/install.sh
+tar -xzf Asterism-0.8.1-macos-arm64.tar.gz
+bash Asterism-0.8.1-macos-arm64/install.sh
 ```
 
 On each Linux machine (x64 or ARM64, with systemd: Ubuntu 22.04 or later, Debian 12 or
 later and the like), over SSH as the user that should run the agents:
 
 ```bash
-tar -xzf Asterism-0.8.0-linux-x64.tar.gz
-bash Asterism-0.8.0-linux-x64/install.sh
+tar -xzf Asterism-0.8.1-linux-x64.tar.gz
+bash Asterism-0.8.1-linux-x64/install.sh
 ```
 
 The PC you work from then shows everything under **Start → Asterism**. Install it the
