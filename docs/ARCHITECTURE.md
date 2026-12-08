@@ -361,4 +361,8 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
 - **More for the orchestrator**: a tool is an entry in `orchestratorTools.ts` and a method
   in `orchestrator.ts`. Typing into a running session and reaching the orchestrator from
   another device were left out of this first version on purpose: each needs its own level
-  and its own rules in SECURITY.md first.
+  and its own rules in SECURITY.md first. Two things are left out for good. It does not
+  answer another agent's permission prompt: that prompt is where you decide, and it would
+  be answered on the strength of text that a screen can fake. And it does not read the
+  agents' own conversation files: they hold everything an agent has read, far more than a
+  screen shows, and hiding a session would no longer keep it out.
