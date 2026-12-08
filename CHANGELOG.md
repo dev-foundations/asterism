@@ -43,6 +43,16 @@
   token in its own storage, which the browser keeps apart for each port, and sends it with
   each request. A browser tab signed in by an older version asks once more: open it from
   the desktop app or run `asterism open`. The desktop window signs in as before.
+- **Security: another account of this PC is no longer taken for you.** With remote access
+  on, Tailscale names the PC's owner for a connection from the PC to its own Tailscale
+  address, whichever account of the PC makes it. So any account of the PC could ask your
+  service for the token that opens your sessions, and get it. A caller on the same PC is
+  now refused there: two accounts of one PC pair with the pairing code.
+- **Security: `asterism`, the desktop window and the agents' tools sign in to your own
+  service only.** Before they send the UI token, the service on the port must prove that
+  it holds it. Another account's Asterism on that port, or any other program there, is
+  sent nothing that signs in. So a 0.9.0 command or window refuses a service older than
+  0.9.0: update both together, as the installers do.
 - Fix, on Windows: **arguments for an agent installed as a batch file reach it as
   written.** An npm `claude.cmd` or `codex.cmd` is started through `cmd.exe`, which reads
   the command line before the program does. An argument with a quote in it (from *Advanced
@@ -50,6 +60,16 @@
   followed the quote could run as a command of its own; `%NAME%` was replaced by that
   variable's value. Arguments are now quoted for `cmd.exe` itself. One with a line break,
   which `cmd.exe` would cut, is refused with a message that says so.
+- Fix, on Windows: **an agent installed as a batch file does not start in a folder that
+  holds a `node` of its own.** An npm `claude.cmd` or `codex.cmd` starts Node by name, and
+  `cmd.exe` looks in the session's folder first, so a `node.exe`, `node.cmd` or `node.js`
+  there (any extension in `PATHEXT`) would run instead, with the agent's arguments. The
+  session now says so and starts nothing, at Resume and Restart too: move or rename that
+  file, or start the agent in another folder.
+- Fix, on Windows: **what a program leaves running in its console ends when the program
+  ends**, as when a terminal window is closed (until now, only at Stop). And each program
+  that ends gives its console back: the service grew by about 10 MB with each one until it
+  restarted.
 - Fix, on Windows: **`asterism` in a terminal runs the command, not the window.** The
   installer put the program folder on your PATH, and that folder holds both `asterism.cmd`
   and the desktop window, `Asterism.exe`. Windows starts an `.exe` before a `.cmd` of the
@@ -57,8 +77,38 @@
   printed nothing. The command now has a folder of its own, `bin` in the program folder,
   and that is the one on your PATH: updating replaces the old entry, uninstalling removes
   either. Open a new terminal after the update.
+- Installing on Windows: `install.ps1` and `uninstall.ps1` refuse to run in a terminal
+  inside Asterism, as the Mac and Linux installers already did (they stop the service, and
+  that terminal with it). `install.ps1` refuses a `config.json` it cannot read, before it
+  stops anything, and a port outside 1024 to 65534 (which the Mac installer now refuses
+  too: previews use the next port). Entries of your PATH such as `%USERPROFILE%\tools`
+  stay as written (they were saved with today's value). Under Windows PowerShell 5.1, a
+  warning from `asterism stop` no longer ends the installer half-way, nor does one from
+  `tailscale` change the name it prints. `uninstall.ps1` ends only the programs of its own
+  folder (it also ended those of a folder whose name began the same).
+- The orchestrator does not resume a session started with arguments of its own (from
+  *Advanced options* in New session): it would run them again without you. Your own
+  **Resume** is unchanged. While `orchestrator.json` cannot be read, the orchestrator is
+  off and Settings → Orchestrator says why (it ran with nothing hidden, and the next change
+  wrote over the file). Calls made at the same moment no longer pass the limit of 20 new
+  sessions a minute, and `wait_for_sessions` says when a session is gone or hidden.
+- A hub with other machines: a terminal of a machine that cannot be reached no longer
+  fails inside the service, and the pane tries again; terminals of a machine that goes
+  away or is removed end, and come back with it. What a machine sends is checked: one
+  whose description cannot be read shows as *error* instead of blanking the window.
+  Create, stop and restart there wait up to 25 s (was 10 s). `GET /api/machines/:mid/info`
+  is gone.
+- **Fixes:** Restart of a session whose program cannot start says why and keeps the
+  session's conversation (it answered *Internal error*, and replaced it); a session that
+  prints while you type stays *working*; a session just started no longer vanishes from
+  its pane when news of another machine comes first; recent folders saved in an unexpected
+  shape no longer blank the window at New session; Rotate token refuses while
+  `config.json` cannot be read; the log goes on when its rotation fails; on Windows, a
+  failing `asterism` command ends with its message and exit code 1 (Node crashed); on a
+  Mac or Linux, log folders and files are readable by you only, as the data folder is;
+  `asterism join` on a PC installed local-only says what to change.
 
-## 0.8.1 — 2026-12-07
+## 0.8.1 — not released on its own: these changes ship in 0.9.0
 
 - **Several Windows accounts on one PC.** Each account can install its own Asterism: the
   sign-in task is named for the account (**Asterism (*account*)**), its firewall rule is
