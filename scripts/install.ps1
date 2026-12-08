@@ -405,8 +405,10 @@ if ($Hub -and $cfg.bindTailscale) {
   if ($LASTEXITCODE -eq 0) { Write-Host "  Done: open Asterism on $Hub and this PC is in its list." -ForegroundColor Green }
   else { Write-Warning "Not joined yet. Fix the reason above, then run in a new terminal:  asterism join $Hub" }
 } elseif ($cfg.bindTailscale) {
-  # This PC's name in Tailscale, which is what you pick in Add machine on the other PC.
-  $tsName = try { ((tailscale status --json 2>$null | ConvertFrom-Json).Self.DNSName -split '\.')[0] } catch { $null }
+  # This PC's name in Tailscale, which is what you pick in Add machine on the other PC. The
+  # preference is 'Continue' for the length of the call, as in Invoke-Quietly: under Windows
+  # PowerShell 5.1 a warning tailscale writes to stderr would otherwise cost the whole answer.
+  $tsName = try { ((& { $ErrorActionPreference = 'Continue'; tailscale status --json 2>$null } | ConvertFrom-Json).Self.DNSName -split '\.')[0] } catch { $null }
   if (-not $tsName) { $tsName = $env:COMPUTERNAME.ToLower() }
   Write-Host ''
   Write-Host "To use this PC from another one: open Asterism there, Machines > Add machine, and add '$tsName'." -ForegroundColor Yellow
