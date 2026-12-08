@@ -24,9 +24,12 @@ export async function requestJoin(target: string, body: JoinRequest): Promise<Ma
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
+      // The body carries this machine's token: it goes to the PC that was named and no further.
+      redirect: 'error',
     });
   } catch (err) {
-    const e = err as { name?: string; cause?: { code?: string } };
+    const e = err as { name?: string; cause?: { code?: string; message?: string } };
+    if (e.cause?.message === 'unexpected redirect') throw new Error(`${host}:${port} answered with a redirect, which Asterism never does; it was not followed. Is that the PC you meant?`);
     const why = e.name === 'TimeoutError' ? 'timed out' : (e.cause?.code ?? 'no answer');
     throw new Error(`cannot reach ${host}:${port} (${why}). Is Asterism running there, and are both PCs signed in to Tailscale with the same account?`);
   }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TailnetPeer, TailscaleSelf } from '../shared/protocol.ts';
+import type { DaemonConfig } from './config.ts';
 
 /** 100.64.0.0/10 (Tailscale IPv4) or fd7a:115c:a1e0::/48 (Tailscale IPv6). */
 export function isTailnetAddress(address: string | undefined): boolean {
@@ -15,6 +16,14 @@ export function isTailnetAddress(address: string | undefined): boolean {
     return first === 100 && second >= 64 && second <= 127;
   }
   return a.startsWith('fd7a:115c:a1e0:');
+}
+
+/** An address as a socket reports its caller's and as an interface lists its own: one spelling for both. */
+const plainAddress = (address: string) => address.toLowerCase().replace(/^::ffff:/, '').replace(/%.*$/, '');
+
+/** Every address of this computer's network interfaces. */
+export function ownAddresses(): string[] {
+  return Object.values(os.networkInterfaces()).flatMap((addrs) => (addrs ?? []).map((a) => plainAddress(a.address)));
 }
 
 /** This machine's Tailscale addresses, read from the network interfaces (no CLI call). */
@@ -180,4 +189,61 @@ export async function whois(address: string): Promise<WhoIs | null> {
   }
   whoisCache.set(ip, { at: Date.now(), value });
   return value;
+}
+
+// ---------------------------------------------------------------- who is calling
+
+export interface CallerIdentity {
+  ok: boolean;
+  /** Why not, for the caller and for the log. */
+  reason?: string;
+  /**
+   * The caller is a program on this same computer. Tailscale vouches for a device and its
+   * user, not for which of the computer's accounts is calling: such a caller is let in to
+   * show its token, and is never given anything on its identity alone.
+   */
+  sameMachine?: boolean;
+}
+
+/** What the decision asks of this computer and of Tailscale (tests give their own). */
+export interface IdentitySources {
+  ownAddresses(): string[];
+  whois(address: string): Promise<WhoIs | null>;
+  self(): Promise<TailscaleSelf | undefined>;
+}
+
+// Reading the interfaces takes about 2 ms on Windows, and every request from another machine asks.
+let ownAddressesRead: { at: number; value: string[] } | undefined;
+const recentOwnAddresses = () => {
+  if (!ownAddressesRead || Date.now() - ownAddressesRead.at > 5_000) ownAddressesRead = { at: Date.now(), value: ownAddresses() };
+  return ownAddressesRead.value;
+};
+
+const liveSources: IdentitySources = { ownAddresses: recentOwnAddresses, whois, self: async () => (await tailscaleStatus())?.self };
+
+/**
+ * May the caller at this address use the listener other machines reach (see SECURITY.md,
+ * "Remote hosts")? The host token is checked after this, by the listener.
+ */
+export async function callerIdentity(address: string | undefined, rules: DaemonConfig['tailscale'], sources: IdentitySources = liveSources): Promise<CallerIdentity> {
+  if (!isTailnetAddress(address)) return { ok: false, reason: 'Only Tailscale peers may connect to this port' };
+  // Asked before Tailscale is: whois of this computer's own address names its Tailscale user,
+  // whichever account is calling.
+  if (sources.ownAddresses().includes(plainAddress(address!))) return { ok: true, sameMachine: true };
+  if (rules.identityCheck === 'off') return { ok: true };
+  const who = await sources.whois(address!);
+  if (!who) return { ok: false, reason: 'Could not verify the caller with Tailscale (whois failed)' };
+  const allowList = rules.allowedLogins.map((l) => l.toLowerCase());
+  if (who.login && allowList.includes(who.login.toLowerCase())) return { ok: true };
+  if (rules.identityCheck === 'allowlist') return { ok: false, reason: `Tailscale identity ${who.login ?? who.node ?? 'unknown'} is not in tailscale.allowedLogins` };
+  if (who.tagged) {
+    return { ok: false, reason: `${who.node ?? 'The calling device'} is a tagged Tailscale device: it has no Tailscale user, so this machine accepts it only with tailscale.identityCheck "off" in its config.json` };
+  }
+  const self = await sources.self();
+  if (self?.tagged) {
+    return { ok: false, reason: 'This machine is a tagged Tailscale device, so there is no Tailscale user to compare with: list the logins that may manage it in tailscale.allowedLogins in its config.json' };
+  }
+  if (!self?.login) return { ok: false, reason: 'Could not determine the Tailscale user of this machine' };
+  if (who.login?.toLowerCase() === self.login.toLowerCase()) return { ok: true };
+  return { ok: false, reason: `Tailscale user ${who.login ?? 'unknown'} is not allowed on this machine` };
 }

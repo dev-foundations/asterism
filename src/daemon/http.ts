@@ -113,6 +113,39 @@ export function sendError(res: ServerResponse, err: unknown): void {
   sendJson(res, status, { error: status === 500 ? `Internal error: ${message}` : message, code: err instanceof HttpError ? err.code : undefined });
 }
 
+/**
+ * What another program's error answer says: the `error` of its JSON, or `fallback`. It is one
+ * line; at most 64 KiB of it is read. `then` is called once, when the answer ends, breaks off
+ * or passes that length (and is then cut off: an answer that never ends holds nothing open).
+ */
+export function errorMessageOf(res: IncomingMessage, fallback: string, then: (message: string) => void): void {
+  let text = '';
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    let message: unknown;
+    try {
+      message = (JSON.parse(text) as { error?: unknown } | null)?.error;
+    } catch {
+      // not JSON: the fallback
+    }
+    then(typeof message === 'string' && message ? message : fallback);
+  };
+  res.setEncoding('utf8');
+  res.on('data', (chunk: string) => {
+    text += chunk;
+    if (text.length > 64 * 1024) {
+      text = '';
+      res.destroy();
+      finish();
+    }
+  });
+  res.on('end', finish);
+  res.on('error', finish);
+  res.on('close', finish);
+}
+
 export async function readJsonBody<T>(req: IncomingMessage, limit = 1024 * 1024): Promise<T> {
   const type = req.headers['content-type'] ?? '';
   if (!type.toLowerCase().startsWith('application/json')) throw new HttpError(415, 'Expected application/json');

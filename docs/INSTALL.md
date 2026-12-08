@@ -74,6 +74,10 @@ uninstalling it leaves the other accounts' Asterism alone.
   run both at once, give one of them its own port (`install.ps1 -Port 7430`) and add it to
   the PC you work from with `asterism join <pc>` from that account: a name typed in **Add
   machine** reaches port 7420 only.
+- When the PC you work from is this same PC (the other account's Asterism), use the
+  pairing code instead: `asterism pair` in the account to add, then **Add machine →
+  Pairing code** in the other. From the same computer Tailscale cannot tell which account
+  is asking, so `asterism join` and adding by name are refused there.
 - The Tailscale identity check knows devices and their Tailscale users, not Windows
   accounts: by default every account's Asterism on the PC accepts the devices of the
   Tailscale user the PC is signed in with. On a PC shared by different people, see

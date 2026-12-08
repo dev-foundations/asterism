@@ -8,7 +8,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pipeline } from 'node:stream';
 import type { ResolvedFile } from '../shared/protocol.ts';
-import { HttpError } from './http.ts';
+import { HttpError, errorMessageOf } from './http.ts';
 import type { Logger } from './logger.ts';
 
 const LABEL_HEX = 48;
@@ -220,19 +220,10 @@ export class PreviewServer {
       const status = upRes.statusCode ?? 502;
       if (status >= 400) {
         // The machine's error, as text; its token problems are this hub's (502).
-        const chunks: Buffer[] = [];
-        upRes.on('data', (c: Buffer) => chunks.push(c));
-        upRes.on('end', () => {
-          let message = `${up.name} answered HTTP ${status}`;
-          try {
-            message = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: string }).error ?? message;
-          } catch {
-            // not JSON
-          }
+        errorMessageOf(upRes, `${up.name} answered HTTP ${status}`, (message) => {
           done();
-          sendText(res, status === 401 ? 502 : status, message, this.securityHeaders());
+          if (!res.headersSent) sendText(res, status === 401 ? 502 : status, message, this.securityHeaders());
         });
-        upRes.on('error', () => done());
         return;
       }
       const out: Record<string, string> = {};

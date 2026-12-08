@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import type { HostInfo } from '../src/shared/protocol.ts';
 
 /**
@@ -13,6 +13,10 @@ export interface StandInHost {
   port: number;
   /** What it was asked, as "GET /host/v1/info" (an upgrade is "UPGRADE /host/v1/events"). */
   requests: string[];
+  /** The Authorization header of each of those requests ('' when there was none). */
+  authorizations: string[];
+  /** Sends an event to every hub listening to its events. */
+  push(event: unknown): void;
   close(): Promise<void>;
 }
 
@@ -21,6 +25,8 @@ export interface StandInOptions {
   info: unknown;
   /** The sessions its hello lists. */
   sessions?: unknown[];
+  /** Its hello, when that is not `{ type: 'hello', info, sessions }`. */
+  hello?: unknown;
   /** false: it never answers a ping, like a machine that went to sleep or dropped off the network. */
   pongs?: boolean;
   /** Answers a plain request itself (returns true), or leaves it to the stand-in. */
@@ -34,13 +40,40 @@ export function standInInfo(from: HostInfo, machineId: string): HostInfo {
   return { ...from, machineId, hostname: machineId };
 }
 
+/**
+ * Writes `chunk` to a socket again and again until the other side goes away, at about 12 MiB a
+ * second (a reader with no limit is then slow to fill up, and a test of it fails long before).
+ * Resolves with how much was written when the socket closed.
+ */
+export function writeWithoutEnd(socket: Duplex, chunk: Buffer): Promise<number> {
+  return new Promise((resolve) => {
+    let written = 0;
+    const timer = setInterval(() => {
+      if (socket.destroyed) return;
+      socket.write(chunk);
+      written += chunk.length;
+    }, 5);
+    socket.on('error', () => undefined);
+    socket.on('close', () => {
+      clearInterval(timer);
+      resolve(written);
+    });
+  });
+}
+
 export async function startStandInHost(opts: StandInOptions): Promise<StandInHost> {
   const requests: string[] = [];
+  const authorizations: string[] = [];
   const sockets = new Set<Duplex>();
+  const listeners = new Set<WebSocket>();
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, autoPong: opts.pongs ?? true });
+  const note = (what: string, req: IncomingMessage) => {
+    requests.push(what);
+    authorizations.push(req.headers.authorization ?? '');
+  };
 
   const server = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
+    note(`${req.method} ${req.url}`, req);
     if (opts.onRequest?.(req, res)) return;
     if (req.method === 'GET' && req.url === '/host/v1/info') {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(opts.info));
@@ -53,11 +86,15 @@ export async function startStandInHost(opts: StandInOptions): Promise<StandInHos
     socket.on('close', () => sockets.delete(socket));
   });
   server.on('upgrade', (req, socket, head) => {
-    requests.push(`UPGRADE ${req.url}`);
+    note(`UPGRADE ${req.url}`, req);
     if (opts.onUpgrade?.(req, socket)) return;
     const url = new URL(req.url ?? '/', 'http://stand-in');
     if (url.pathname === '/host/v1/events') {
-      wss.handleUpgrade(req, socket, head, (ws) => ws.send(JSON.stringify({ type: 'hello', info: opts.info, sessions: opts.sessions ?? [] })));
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        listeners.add(ws);
+        ws.on('close', () => listeners.delete(ws));
+        ws.send(JSON.stringify(opts.hello ?? { type: 'hello', info: opts.info, sessions: opts.sessions ?? [] }));
+      });
       return;
     }
     const attach = /^\/host\/v1\/sessions\/([^/]+)\/attach$/.exec(url.pathname);
@@ -74,6 +111,10 @@ export async function startStandInHost(opts: StandInOptions): Promise<StandInHos
   return {
     port: (server.address() as AddressInfo).port,
     requests,
+    authorizations,
+    push: (event) => {
+      for (const ws of listeners) ws.send(JSON.stringify(event));
+    },
     close: () =>
       new Promise<void>((resolve) => {
         for (const ws of wss.clients) ws.terminate();

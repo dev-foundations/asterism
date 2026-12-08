@@ -17,7 +17,7 @@ import { SleepGuard } from './macos.ts';
 import { PreviewGrants, PreviewServer } from './previews.ts';
 import { ensurePtyHelperExecutable } from './session.ts';
 import { SessionManager } from './sessionManager.ts';
-import { isTailnetAddress, localTailscaleAddresses, tailscaleStatus, whois } from './tailscale.ts';
+import { callerIdentity, localTailscaleAddresses, type CallerIdentity } from './tailscale.ts';
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -47,7 +47,7 @@ export interface StartOptions {
    * Tests only: stands in for the Tailscale checks (tailnet address + whois), so loopback
    * callers can play the part of tailnet peers.
    */
-  testIdentity?: (address: string | undefined) => { ok: boolean; reason?: string };
+  testIdentity?: (address: string | undefined) => CallerIdentity;
   webDir?: string;
   console?: boolean;
   logLevel?: LogLevel;
@@ -236,26 +236,9 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   // Rejecting foreign Host headers defeats DNS-rebinding pages that resolve to 127.0.0.1.
   const hostHeaderOk = (req: IncomingMessage) => allowedHosts().has((req.headers.host ?? '').toLowerCase());
 
-  async function remoteIdentityOk(address: string | undefined): Promise<{ ok: boolean; reason?: string }> {
-    if (opts.testIdentity) return opts.testIdentity(address);
-    if (!isTailnetAddress(address)) return { ok: false, reason: 'Only Tailscale peers may connect to this port' };
-    const mode = config.tailscale.identityCheck;
-    if (mode === 'off') return { ok: true };
-    const who = await whois(address!);
-    if (!who) return { ok: false, reason: 'Could not verify the caller with Tailscale (whois failed)' };
-    const allowList = config.tailscale.allowedLogins.map((l) => l.toLowerCase());
-    if (who.login && allowList.includes(who.login.toLowerCase())) return { ok: true };
-    if (mode === 'allowlist') return { ok: false, reason: `Tailscale identity ${who.login ?? who.node ?? 'unknown'} is not in tailscale.allowedLogins` };
-    if (who.tagged) return { ok: false, reason: `Tagged device ${who.node ?? ''} must be listed in tailscale.allowedLogins or identityCheck turned off` };
-    const selfStatus = (await tailscaleStatus())?.self;
-    if (selfStatus?.tagged) {
-      return { ok: false, reason: 'This machine is a tagged Tailscale device, so there is no Tailscale user to compare with: list the logins that may manage it in tailscale.allowedLogins in its config.json' };
-    }
-    const self = selfStatus?.login;
-    if (!self) return { ok: false, reason: 'Could not determine the Tailscale user of this machine' };
-    if (who.login?.toLowerCase() === self.toLowerCase()) return { ok: true };
-    return { ok: false, reason: `Tailscale user ${who.login ?? 'unknown'} is not allowed on this machine` };
-  }
+  const remoteIdentityOk = async (address: string | undefined): Promise<CallerIdentity> => (opts.testIdentity ? opts.testIdentity(address) : callerIdentity(address, config.tailscale));
+  // Tailscale says which device calls and whose it is, not which account of this computer.
+  const SAME_MACHINE_REFUSED = 'The request comes from this same computer, and Tailscale cannot tell which of its accounts sent it';
 
   // ------------------------------------------------------------------ handlers
 
@@ -421,6 +404,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       if (config.tailscale.identityCheck === 'off') {
         return sendError(res, new HttpError(403, 'This machine does not check Tailscale identities (tailscale.identityCheck is "off"), so it cannot be added by name; use its pairing code instead', 'access-disabled'));
       }
+      if (identity.sameMachine) {
+        log.warn('access refused to a caller on this computer', { from: req.socket.remoteAddress });
+        return sendError(res, new HttpError(403, `${SAME_MACHINE_REFUSED}: add this machine with its pairing code instead`, 'same-machine'));
+      }
       log.info('access granted to a hub', { from: req.socket.remoteAddress });
       const grant: AccessGrant = { machineId: config.machineId, port, token: config.hostToken };
       return sendJson(res, 200, grant);
@@ -431,6 +418,10 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       if (req.method !== 'POST') return sendError(res, new HttpError(405, 'Method not allowed'));
       if (config.tailscale.identityCheck === 'off') {
         return sendError(res, new HttpError(403, 'This PC does not check Tailscale identities (tailscale.identityCheck is "off"), so it does not accept joins; add the machine with its pairing code instead', 'join-disabled'));
+      }
+      if (identity.sameMachine) {
+        log.warn('join refused to a caller on this computer', { from: req.socket.remoteAddress });
+        return sendError(res, new HttpError(403, `${SAME_MACHINE_REFUSED}: add that Asterism here with its pairing code instead (Add machine, Pairing code)`, 'same-machine'));
       }
       try {
         const machine = await hub.join((req.socket.remoteAddress ?? '').replace(/^::ffff:/, ''), await readJsonBody<JoinRequest>(req, 16 * 1024));

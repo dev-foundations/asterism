@@ -32,7 +32,7 @@ sends it to its AI provider like everything else it reads. See *The orchestrator
 | Listener | Address | Serves | Who gets in |
 |---|---|---|---|
 | Local | `127.0.0.1:7420` | UI, hub API, host API | The UI with the session cookie; `asterism` and the hub with tokens |
-| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1`, `POST /hub/v1/join` and `GET /healthz` (the app's name and version; never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`). `/healthz`: a passing identity check, so any tailnet device when it is `off`. A request from a web page (one with an `Origin` header) is refused in every case |
+| Remote | `<this PC's Tailscale IPv4>:7420` | Host API, plus `POST /access/v1`, `POST /hub/v1/join` and `GET /healthz` (the app's name and version; never the UI or hub API) | Host API: tailnet peers with the host token **and** a passing identity check. Access and join: a passing identity check (both refused when `identityCheck` is `off`, and to a program on this same PC). `/healthz`: a passing identity check, so any tailnet device when it is `off`. A request from a web page (one with an `Origin` header) is refused in every case |
 | Previews | `127.0.0.1:7421` and `[::1]:7421` (`previewPort`, default port + 1) | Files of the folders you preview, read-only, at `http://p<label>.localhost:7421/` | Programs on this computer that know a preview's address, while it is active (see below) |
 
 Nothing listens on the LAN or public interfaces. On Windows the installer's firewall rule
@@ -73,6 +73,13 @@ can narrow it further.
   - `allowlist`: only the logins in `tailscale.allowedLogins`.
   - `off`: any tailnet device that has the token.
   - A tagged calling device has no login, so `same-user` and `allowlist` always refuse it.
+- **The same computer**: a program on this PC that connects to the PC's own Tailscale
+  address is seen coming from that address, and Tailscale then names the PC's Tailscale
+  user whichever of the PC's accounts runs the program. So such a caller is never asked
+  about with Tailscale. It is treated as on `127.0.0.1`: the host API with the host token,
+  and neither the token (`POST /access/v1`) nor a join (`POST /hub/v1/join`) on its
+  address alone, in any `identityCheck` mode. Another account's Asterism on the same PC is
+  added with its pairing code.
 - **No web pages**: a request with an `Origin` header is refused, whatever its identity or
   token. Browsers add that header to every POST and every WebSocket; a hub and
   `asterism join` never send it. A page open in a browser on one of your own devices does
@@ -92,6 +99,14 @@ can narrow it further.
   check above (never with `identityCheck: off`), then connects back to the address the
   request came from, so a caller can only register itself, never point the hub elsewhere.
   Joining again (new token) updates the same entry.
+- **What a machine sends to the PC that manages it**: a machine is another computer, so
+  the hub reads before it keeps. A description of itself that does not have the fields of
+  the protocol is refused (the machine shows the error); a session, or an agent of its
+  list, that cannot be read is left out, with a line in `daemon.log`. Answers are read up
+  to a length (64 MiB; an error answer 64 KiB; an event 16 MiB). A redirect is never
+  followed, by a hub or by `asterism join`: the token goes to the address the machine was
+  added with, and a token is accepted only from the address that was asked. Machine names
+  are kept as one line of text.
 
 **Process**
 - Runs as the signed-in user with a standard (non-elevated) token; there is no SYSTEM

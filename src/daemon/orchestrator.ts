@@ -496,7 +496,7 @@ export class Orchestrator {
     const name = typeof a.name === 'string' ? a.name.trim() : '';
     const project = typeof a.project === 'string' ? a.project.trim() : '';
     const body: CreateSessionRequest = { agentId: agent.id, cwd: folder, persistent: true, ...(name ? { name } : {}), ...(project ? { group: project } : {}), ...(prompt ? { prompt } : {}) };
-    const created = await link.request<SessionInfo>('POST', '/sessions', body);
+    const created = await link.requestSession('POST', '/sessions', body);
     this.created.push(now);
     link.remember(created);
     this.mark(m.id, created.id, 'created');
@@ -516,7 +516,7 @@ export class Orchestrator {
     }
     if (typeof a.project === 'string') patch.group = a.project.trim();
     if (patch.name === undefined && patch.group === undefined) throw new HttpError(400, 'Give a name, a project, or both', 'bad-arguments');
-    const updated = await hit.link.request<SessionInfo>('PATCH', sessionPath(hit.session.id), patch);
+    const updated = await hit.link.requestSession('PATCH', sessionPath(hit.session.id), patch);
     hit.link.remember(updated);
     if (this.isHidden(hit.machine.id, updated)) {
       return { text: `Done. ${updated.name} is now in a project the user hid from you: you will not see it any more.`, log: { machine: hit.machine.id } };
@@ -530,7 +530,7 @@ export class Orchestrator {
     const log = { machine: hit.machine.id };
     if (now.status === 'exited') return { text: `${now.name} was already stopped.`, log: { ...log, done: false } };
     this.refuseWorking(now, 'stops');
-    const stopped = await hit.link.request<SessionInfo>('POST', sessionPath(now.id, '/terminate'));
+    const stopped = await hit.link.requestSession('POST', sessionPath(now.id, '/terminate'));
     hit.link.remember(stopped);
     this.mark(hit.machine.id, now.id, 'stopped');
     return { text: `${now.name} is stopped. It stays in the lists, and resume_session ${stopped.resume ? RESUME_DOES[stopped.resume] : 'launches it again'}.`, log };
@@ -546,7 +546,7 @@ export class Orchestrator {
     let archived: SessionInfo;
     try {
       // Never `force`: the machine itself refuses a session that began to work after the look above.
-      archived = await hit.link.request<SessionInfo>('POST', sessionPath(now.id, '/archive'), { force: false });
+      archived = await hit.link.requestSession('POST', sessionPath(now.id, '/archive'), { force: false });
     } catch (err) {
       if (err instanceof HttpError && err.code === 'session-working') this.refuseWorking({ ...now, status: 'running', activity: 'busy' }, 'archives');
       throw err;
@@ -561,7 +561,7 @@ export class Orchestrator {
     const now = await this.fresh(hit);
     const log = { machine: hit.machine.id };
     if (now.archivedAt === undefined) return { text: `${now.name} is not archived.`, log: { ...log, done: false } };
-    const restored = await hit.link.request<SessionInfo>('POST', sessionPath(now.id, '/restore'));
+    const restored = await hit.link.requestSession('POST', sessionPath(now.id, '/restore'));
     hit.link.remember(restored);
     return { text: `${now.name} is back in the lists, stopped. resume_session launches it.`, log };
   }
@@ -571,7 +571,7 @@ export class Orchestrator {
     const now = await this.fresh(hit);
     if (now.status !== 'exited') throw new HttpError(409, `${now.name} is already running`, 'session-running');
     if (hit.link.info && !hit.link.info.features?.includes('resume')) this.tooOld(hit, 'resume its sessions');
-    const resumed = await hit.link.request<SessionInfo>('POST', sessionPath(now.id, '/restart'), { mode: 'resume' });
+    const resumed = await hit.link.requestSession('POST', sessionPath(now.id, '/restart'), { mode: 'resume' });
     hit.link.remember(resumed);
     const what =
       now.resume === 'exact'
@@ -639,7 +639,7 @@ export class Orchestrator {
 
   /** The session as its machine has it now: what the hub knew a moment ago is not enough to end a program. */
   private async fresh(hit: Hit): Promise<SessionInfo> {
-    const now = await hit.link.request<SessionInfo>('GET', sessionPath(hit.session.id));
+    const now = await hit.link.requestSession('GET', sessionPath(hit.session.id));
     if (typeof now?.id !== 'string' || now.id !== hit.session.id) throw new HttpError(502, `${hit.machine.name} did not answer with that session`, 'bad-answer');
     if (this.isHidden(hit.machine.id, now)) throw this.hidden();
     return now;

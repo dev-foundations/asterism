@@ -84,7 +84,8 @@ export function readJson<T>(file: string): T | undefined {
 
 /** Write via a temp file + rename so a crash never leaves half a JSON file behind. */
 export function writeJsonAtomic(file: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // A folder made here is the data folder, when a command runs before the service ever did: the owner's alone.
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });

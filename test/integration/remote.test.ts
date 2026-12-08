@@ -529,6 +529,41 @@ describe('adding a machine by name (Tailscale vouches, no code)', () => {
     }
   });
 
+  test('a program on the same computer gets neither the token nor a join on its address alone; with the token it is served', async () => {
+    // Tailscale answers for the device and its user. On a PC with several accounts, a program of
+    // any of them calls from the PC's own address.
+    const pc = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true, sameMachine: true }) });
+    const other = await startTestDaemon();
+    try {
+      const listener = pc.daemon.remoteListenerPort!;
+      const token = pc.daemon.config.hostToken;
+      const asked = await rawRequest(listener, 'POST', '/access/v1');
+      expect(asked.status).toBe(403);
+      expect(asked.body).toContain('same-machine');
+      expect(asked.body).not.toContain(token);
+      // The same through a hub: adding it by name.
+      const byName = await http<{ error: string }>(other.daemon, 'POST', '/api/machines', { body: { host: '127.0.0.1', port: listener } });
+      expect(byName.status).toBe(400);
+      expect(byName.body.error).toMatch(/this same computer.*pairing code/);
+
+      await expect(requestJoin(`127.0.0.1:${listener}`, { port: other.daemon.port, token: other.daemon.config.hostToken })).rejects.toThrow(/this same computer.*pairing code/);
+      expect(await machineIn(pc, other.daemon.config.machineId)).toHaveLength(0);
+
+      // The token is what a program on this computer is known by, here as on 127.0.0.1.
+      expect((await rawRequest(listener, 'GET', '/host/v1/info')).status).toBe(401);
+      expect((await rawRequest(listener, 'GET', '/host/v1/info', { authorization: `Bearer ${token}` })).status).toBe(200);
+      expect(await rawUpgrade(listener, '/host/v1/events', token)).toBe('101');
+      // Which is how the other account's hub adds it: with the pairing code.
+      const code = encodePairingCode({ name: 'the-other-account', host: '127.0.0.1', port: listener, token });
+      const added = await http<MachineView>(other.daemon, 'POST', '/api/machines', { body: { pairingCode: code } });
+      expect([added.status, added.body.id]).toEqual([200, pc.daemon.config.machineId]);
+      await eventually(async () => (await machineIn(other, added.body.id))[0]?.status === 'online', 10_000, 'added with its pairing code');
+    } finally {
+      await other.cleanup();
+      await pc.cleanup();
+    }
+  });
+
   test('a web page gets nothing from that listener, also on a device Tailscale vouches for', async () => {
     const machine = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
     try {

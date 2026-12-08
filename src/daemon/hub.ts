@@ -17,8 +17,9 @@ import {
   type UpdateMachineRequest,
 } from '../shared/protocol.ts';
 import { SavedList } from './savedList.ts';
-import { HttpError } from './http.ts';
+import { HttpError, errorMessageOf } from './http.ts';
 import type { Logger } from './logger.ts';
+import { isSessionInfo, readHostInfo } from './machineData.ts';
 
 export interface MachineRecord {
   id: string;
@@ -33,6 +34,14 @@ export interface MachineRecord {
 const REQUEST_TIMEOUT_MS = 10_000;
 const PING_EVERY_MS = 10_000;
 const MAX_BACKOFF_MS = 30_000;
+// A machine is another computer: what it sends is read up to a length, never as much as it likes.
+/** An answer to a request: JSON, or a session's transcript. */
+const MAX_ANSWER_BYTES = 64 * 1024 * 1024;
+/** An error answer: a line of JSON. */
+const MAX_ERROR_ANSWER_BYTES = 64 * 1024;
+/** One event: the first lists every session the machine has. */
+const MAX_EVENT_BYTES = 16 * 1024 * 1024;
+const unreadableInfo = (who: string) => `${who} sent a description of itself that this version of Asterism cannot read`;
 
 function hostForUrl(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
@@ -61,23 +70,31 @@ function validateToken(token: unknown): string {
   return t;
 }
 
-/** A host is another machine: check the shape of what it sends before using it. */
+/**
+ * Is it one of the events a host sends? Only its outline: what `info` and a session hold is
+ * read where it is used (MachineLink.onEvent), after the protocol version has been looked at.
+ */
 function isHostEvent(value: unknown): value is HostEvent {
   const e = value as Record<string, unknown> | null;
   const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object';
   if (!isObject(e)) return false;
   switch (e.type) {
     case 'hello':
-      return isObject(e.info) && Array.isArray(e.sessions) && e.sessions.every((s) => isObject(s) && typeof s.id === 'string');
+      return isObject(e.info);
     case 'info':
       return isObject(e.info);
     case 'session':
-      return isObject(e.session) && typeof e.session.id === 'string';
+      return isObject(e.session);
     case 'session-removed':
       return typeof e.id === 'string';
     default:
       return false;
   }
+}
+
+/** A machine's name as lists and logs show it: one line of at most 60 characters, no control characters. */
+function machineName(name: unknown): string {
+  return typeof name === 'string' ? name.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 60) : '';
 }
 
 function validatePort(port: unknown): number {
@@ -90,7 +107,7 @@ function validatePort(port: unknown): number {
  * The hub's live connection to one machine's daemon: an events WebSocket (status,
  * sessions, latency) plus authenticated HTTP requests and attach sockets on demand.
  */
-export class MachineLink extends EventEmitter<{ changed: [] }> {
+export class MachineLink extends EventEmitter<{ changed: []; unreadable: [what: string] }> {
   record: MachineRecord;
   status: MachineStatus = 'connecting';
   error?: string;
@@ -106,6 +123,8 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
   private awaitingPong = false;
   private attempt = 0;
   private stopped = true;
+  /** Said once for each connection: a machine that keeps sending what cannot be read fills no log. */
+  private unreadableSaid = false;
 
   constructor(record: MachineRecord) {
     super();
@@ -173,6 +192,7 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
         headers: { authorization: `Bearer ${this.record.token}` },
         handshakeTimeout: 8_000,
         perMessageDeflate: false,
+        maxPayload: MAX_EVENT_BYTES,
       });
     } catch (err) {
       // A saved host or token that cannot form a request (input is validated, older records may not be).
@@ -181,18 +201,11 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
       return;
     }
     this.ws = ws;
+    this.unreadableSaid = false;
     let failure: { status: MachineStatus; error: string } | undefined;
 
     ws.on('unexpected-response', (_req, res) => {
-      const chunks: Buffer[] = [];
-      res.on('data', (c: Buffer) => chunks.push(c));
-      res.on('end', () => {
-        let message = `HTTP ${res.statusCode}`;
-        try {
-          message = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { error?: string }).error ?? message;
-        } catch {
-          // keep the status line
-        }
+      errorMessageOf(res, `HTTP ${res.statusCode}`, (message) => {
         const auth = res.statusCode === 401 || res.statusCode === 403;
         failure = { status: auth ? 'unauthorized' : 'error', error: message };
         ws.terminate();
@@ -212,7 +225,12 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
       }
       if (!isHostEvent(event)) return;
       this.lastSeen = Date.now();
-      this.onEvent(event, ws);
+      // A hello this hub cannot work with ends the connection, and says why until the next try.
+      const refused = this.onEvent(event);
+      if (!refused) return;
+      failure = refused;
+      this.setStatus(refused.status, refused.error);
+      ws.close();
     });
     ws.on('pong', () => {
       this.awaitingPong = false;
@@ -231,42 +249,57 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
       this.ws = undefined;
       this.stopPing();
       const f = failure ?? { status: 'offline' as MachineStatus, error: 'Connection closed' };
-      if (this.status !== 'incompatible') this.setStatus(f.status, f.error);
+      this.setStatus(f.status, f.error);
       this.scheduleRetry();
     });
   }
 
-  private onEvent(event: HostEvent, ws: WebSocket): void {
+  /** Takes in one event. Returns why the connection cannot go on, when it cannot. */
+  private onEvent(event: HostEvent): { status: MachineStatus; error: string } | undefined {
     switch (event.type) {
       case 'hello': {
+        // The version first: what a later protocol says about itself may well be unreadable here.
         if (event.info.protocolVersion !== PROTOCOL_VERSION) {
-          this.info = event.info;
-          this.setStatus('incompatible', `Protocol ${event.info.protocolVersion} is not supported (expected ${PROTOCOL_VERSION}); update Asterism on both machines`);
-          ws.close();
-          return;
+          this.info = readHostInfo(event.info);
+          return { status: 'incompatible', error: `Protocol ${String(event.info.protocolVersion)} is not supported (expected ${PROTOCOL_VERSION}); update Asterism on both machines` };
         }
+        const info = readHostInfo(event.info);
+        if (!info || !Array.isArray(event.sessions)) return { status: 'error', error: unreadableInfo('It') };
+        const sessions = event.sessions.filter(isSessionInfo);
+        if (sessions.length < event.sessions.length) this.unreadable(`${event.sessions.length - sessions.length} of its ${event.sessions.length} sessions`);
         this.attempt = 0;
-        this.info = event.info;
+        this.info = info;
         this.sessions.clear();
-        for (const s of event.sessions) this.sessions.set(s.id, s);
+        for (const s of sessions) this.sessions.set(s.id, s);
         this.status = 'online';
         this.error = undefined;
         this.emit('changed');
-        return;
+        return undefined;
       }
-      case 'info':
-        this.info = event.info;
+      case 'info': {
+        const info = readHostInfo(event.info);
+        if (!info) return void this.unreadable('a description of itself');
+        this.info = info;
         this.emit('changed');
-        return;
+        return undefined;
+      }
       case 'session':
+        if (!isSessionInfo(event.session)) return void this.unreadable('a session');
         this.sessions.set(event.session.id, event.session);
         this.emit('changed');
-        return;
+        return undefined;
       case 'session-removed':
         this.sessions.delete(event.id);
         this.emit('changed');
-        return;
+        return undefined;
     }
+  }
+
+  /** Something the machine sent was left out because it cannot be read (see machineData.ts). */
+  private unreadable(what: string): void {
+    if (this.unreadableSaid) return;
+    this.unreadableSaid = true;
+    this.emit('unreadable', what);
   }
 
   private scheduleRetry(): void {
@@ -304,11 +337,23 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
   async request<T>(method: string, pathAndQuery: string, body?: unknown): Promise<T> {
     const res = await this.fetchRaw(method, pathAndQuery, body);
     if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    const text = await answerOf(res, this.record.name);
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new HttpError(502, `${this.record.name} sent an answer that is not JSON`, 'machine-answer');
+    }
+  }
+
+  /** A request whose answer is a session: checked, like the sessions its events bring. */
+  async requestSession(method: string, pathAndQuery: string, body?: unknown): Promise<SessionInfo> {
+    const session = await this.request<unknown>(method, pathAndQuery, body);
+    if (!isSessionInfo(session)) throw new HttpError(502, `${this.record.name} sent a session that this version of Asterism cannot read`, 'machine-answer');
+    return session;
   }
 
   async requestText(pathAndQuery: string): Promise<string> {
-    return (await this.fetchRaw('GET', pathAndQuery)).text();
+    return answerOf(await this.fetchRaw('GET', pathAndQuery), this.record.name);
   }
 
   private async fetchRaw(method: string, pathAndQuery: string, body?: unknown): Promise<Response> {
@@ -322,6 +367,9 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        // The token goes to the machine it is for, and its answer comes from there: never from
+        // wherever that machine says to ask instead.
+        redirect: 'error',
       });
     } catch (err) {
       throw new HttpError(502, `${this.record.name} is unreachable: ${describeNetworkError(err)}`, 'machine-unreachable');
@@ -330,11 +378,11 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
       let message = `${this.record.name} answered HTTP ${res.status}`;
       let code: string | undefined;
       try {
-        const data = (await res.json()) as { error?: string; code?: string };
-        message = data.error ?? message;
-        code = data.code;
+        const data = JSON.parse(await answerOf(res, this.record.name, MAX_ERROR_ANSWER_BYTES)) as { error?: unknown; code?: unknown } | null;
+        if (typeof data?.error === 'string' && data.error) message = data.error;
+        if (typeof data?.code === 'string') code = data.code;
       } catch {
-        // not JSON
+        // not JSON, or not an error answer: the status says enough
       }
       throw new HttpError(res.status === 401 || res.status === 403 ? 502 : res.status, message, code ?? (res.status === 401 ? 'machine-unauthorized' : undefined));
     }
@@ -361,24 +409,56 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
   }
 }
 
+/** The text of a machine's answer, read up to a length: past it, this is not the answer that was asked for. */
+async function answerOf(res: Response, from: string, limit = MAX_ANSWER_BYTES): Promise<string> {
+  const tooLong = new HttpError(502, `${from} sent an answer too long to be one`, 'machine-answer');
+  const reader = res.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    if (Number(res.headers.get('content-length')) > limit) throw tooLong;
+    for (;;) {
+      const part = await reader?.read();
+      if (!part || part.done) break;
+      size += part.value.byteLength;
+      if (size > limit) throw tooLong;
+      chunks.push(part.value);
+    }
+  } catch (err) {
+    // Not read to its end: the connection is given up, with whatever was still to come.
+    void reader?.cancel().catch(() => undefined);
+    if (err === tooLong) throw err;
+    throw new HttpError(502, `${from} is unreachable: ${describeNetworkError(err)}`, 'machine-unreachable');
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 /** Asks the Asterism at host:port for its host token (POST /access/v1 on its Tailscale listener). */
 async function requestAccess(host: string, port: number): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(`http://${hostForUrl(host)}:${port}/access/v1`, { method: 'POST', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    // No redirects: the token that comes back is used for this address, so it must come from it.
+    res = await fetch(`http://${hostForUrl(host)}:${port}/access/v1`, { method: 'POST', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), redirect: 'error' });
   } catch (err) {
     throw new HttpError(400, `Cannot reach ${host}:${port} (${describeNetworkError(err)}). Is Asterism installed and running there, on your Tailscale network?`, 'machine-unreachable');
   }
-  const body = (await res.json().catch(() => undefined)) as Partial<AccessGrant> & { error?: string } | undefined;
+  let body: (Partial<Record<keyof AccessGrant, unknown>> & { error?: unknown }) | null | undefined;
+  try {
+    body = JSON.parse(await answerOf(res, host, MAX_ERROR_ANSWER_BYTES)) as typeof body;
+  } catch {
+    // no answer that can be read: the status says what there is to say
+  }
   if (res.status === 404) throw new HttpError(400, `${host} runs an older version (Agent Control Center); install the current Asterism there`, 'incompatible');
-  if (!res.ok) throw new HttpError(400, body?.error ?? `${host} answered HTTP ${res.status}`, res.status === 403 ? 'machine-unauthorized' : undefined);
+  if (!res.ok) throw new HttpError(400, typeof body?.error === 'string' && body.error ? body.error : `${host} answered HTTP ${res.status}`, res.status === 403 ? 'machine-unauthorized' : undefined);
   return validateToken(body?.token);
 }
 
 function describeNetworkError(err: unknown): string {
-  const e = err as { cause?: { code?: string }; code?: string; message?: string; name?: string };
+  const e = err as { cause?: { code?: string; message?: string }; code?: string; message?: string; name?: string };
   const code = e?.cause?.code ?? e?.code;
   if (e?.name === 'TimeoutError') return 'timed out';
+  // Asterism never redirects, and a redirect is never followed (see fetchRaw).
+  if (e?.cause?.message === 'unexpected redirect') return 'it answered with a redirect, which Asterism never does';
   switch (code) {
     case 'ECONNREFUSED':
       return 'connection refused (is Asterism running there?)';
@@ -494,7 +574,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
   }
 
   async add(req: AddMachineRequest): Promise<MachineView> {
-    let name = typeof req.name === 'string' ? req.name.trim().slice(0, 60) : '';
+    let name = machineName(req.name);
     let host: string;
     let port: number;
     let token: string;
@@ -508,7 +588,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
       host = validateHost(p.host);
       port = validatePort(p.port);
       token = validateToken(p.token);
-      name ||= p.name;
+      name ||= machineName(p.name);
     } else {
       host = validateHost(req.host);
       port = validatePort(req.port ?? DEFAULT_PORT);
@@ -529,7 +609,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
     }
     if (existing) throw new HttpError(409, `This machine is already in the list as "${existing.record.name}"`, 'duplicate');
 
-    const record: MachineRecord = { id: info.machineId, name: name || info.hostname, host, port, token, addedAt: Date.now(), isLocal: false };
+    const record: MachineRecord = { id: info.machineId, name: name || machineName(info.hostname) || host, host, port, token, addedAt: Date.now(), isLocal: false };
     const link = this.addLink(record);
     this.persist();
     this.opts.log.info('machine added', { id: record.id, host, port });
@@ -555,7 +635,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
       this.opts.log.info('machine joined again', { id: info.machineId, host: h, port });
       return existing.view();
     }
-    const name = (typeof req?.name === 'string' && req.name.trim() ? req.name.trim() : info.hostname).slice(0, 60);
+    const name = machineName(req?.name) || machineName(info.hostname) || h;
     const link = this.addLink({ id: info.machineId, name, host: h, port, token, addedAt: Date.now(), isLocal: false });
     this.persist();
     this.opts.log.info('machine joined', { id: info.machineId, host: h, port });
@@ -565,9 +645,9 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
   /** Checks that host:port answers as a compatible Asterism host that accepts this token. */
   private async probe(host: string, port: number, token: string): Promise<HostInfo> {
     const probe = new MachineLink({ id: 'probe', name: host, host, port, token, addedAt: Date.now(), isLocal: false });
-    let info: HostInfo;
+    let raw: { protocolVersion?: unknown; appVersion?: unknown } | null;
     try {
-      info = await probe.request<HostInfo>('GET', '/info');
+      raw = await probe.request<typeof raw>('GET', '/info');
     } catch (err) {
       const e = err as HttpError;
       if (e.code === 'machine-unauthorized' || /token|unauthori|forbidden|tailscale/i.test(e.message)) {
@@ -575,13 +655,16 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
       }
       throw new HttpError(400, e.message, e.code);
     }
-    if (info.protocolVersion !== PROTOCOL_VERSION) throw new HttpError(400, `${host} runs an incompatible version (${info.appVersion})`, 'incompatible');
+    // The version first, as for a hello: what a later protocol says about itself may be unreadable here.
+    if (raw?.protocolVersion !== PROTOCOL_VERSION) throw new HttpError(400, `${host} runs an incompatible version (${typeof raw?.appVersion === 'string' ? raw.appVersion : 'it does not say which'})`, 'incompatible');
+    const info = readHostInfo(raw);
+    if (!info) throw new HttpError(400, unreadableInfo(host), 'machine-answer');
     return info;
   }
 
   update(id: string, patch: UpdateMachineRequest): MachineView {
     const link = this.link(id);
-    const name = typeof patch.name === 'string' ? patch.name.trim().slice(0, 60) : undefined;
+    const name = typeof patch.name === 'string' ? machineName(patch.name) : undefined;
     if (name !== undefined && !name) throw new HttpError(400, 'Name cannot be empty');
     // Validate everything first, so a refused edit leaves the machine exactly as it was.
     const remote = !link.record.isLocal;
@@ -638,6 +721,7 @@ export class Hub extends EventEmitter<{ machine: [MachineView]; removed: [string
 
   private addLink(record: MachineRecord): MachineLink {
     const link = new MachineLink(record);
+    link.on('unreadable', (what) => this.opts.log.warn('a machine sent something this version cannot read; it was left out', { id: record.id, what }));
     let scheduled = false;
     link.on('changed', () => {
       if (scheduled) return;

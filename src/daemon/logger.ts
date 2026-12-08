@@ -29,7 +29,8 @@ export class Logger {
     this.scope = scope;
     this.sink = sink ?? { file: opts.file, console: opts.console ?? false, level: opts.level ?? 'info', bytes: 0 };
     if (!sink && this.sink.file) {
-      fs.mkdirSync(path.dirname(this.sink.file), { recursive: true });
+      // Owner-only on macOS and Linux, like the data folder it is in (Windows ignores the mode).
+      fs.mkdirSync(path.dirname(this.sink.file), { recursive: true, mode: 0o700 });
       try {
         this.sink.bytes = fs.statSync(this.sink.file).size;
       } catch {
@@ -66,7 +67,7 @@ export class Logger {
         fs.renameSync(this.sink.file, this.sink.file + '.1');
         this.sink.bytes = 0;
       }
-      fs.appendFileSync(this.sink.file, line);
+      fs.appendFileSync(this.sink.file, line, { mode: 0o600 });
       this.sink.bytes += Buffer.byteLength(line);
     } catch {
       // Logging must never take the daemon down.
