@@ -1,7 +1,11 @@
 // Interactive sessions: real programs in a real pseudoterminal (ConPTY on Windows, a Unix
 // PTY on macOS), driven through the same WebSocket protocol the UI uses.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import type { SessionInfo } from '../../src/shared/protocol.ts';
+import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
 
@@ -170,6 +174,72 @@ describe('interactive sessions', () => {
     c.close();
   });
 
+  test('a program that prints is working while someone types into it; in a quiet one, what follows a key is its echo', async () => {
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: ctx.workDir });
+    const c = await TermClient.direct(ctx.daemon, s.id);
+    await c.waitFor('FIXTURE READY');
+    c.type('count\r');
+    const activity = async () => (await getSession(ctx.daemon, s.id)).activity;
+    // Left alone until its own printing, and not the key that began it, is what makes it busy.
+    await c.waitFor('TICK 4');
+    expect(await activity()).toBe('busy');
+    // A key every 150 ms for four seconds, as when a message is written to an agent that is still answering.
+    const seen = new Set<string>();
+    for (let i = 0; i < 27; i++) {
+      c.type('\x1b[A');
+      await sleep(150);
+      seen.add(await activity());
+    }
+    expect([...seen]).toEqual(['busy']);
+    c.type('stop\r');
+    await c.waitFor('STOPPED');
+    await eventually(async () => (await activity()) === 'idle', 10_000, 'quiet again');
+    // The same keys now: each is answered within a moment, and that is no work.
+    for (let i = 0; i < 12; i++) {
+      c.type('\x1b[A');
+      await sleep(150);
+      expect(await activity()).toBe('idle');
+    }
+    c.close();
+  });
+
+  // Windows says at once that a file is no program; a Unix launches it and the launch ends by itself.
+  test.runIf(process.platform === 'win32')('a program that cannot be launched: the session says so, at a restart as at the start, and keeps its conversation', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
+    const program = path.join(home, 'fragile.exe');
+    fs.copyFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'), program);
+    // An agent whose conversations Asterism numbers itself, as it does Claude Code's.
+    const fragile = { id: 'fragile', name: 'Fragile', kind: 'agent', command: program, resume: { pin: ['--pin', '{id}'], exact: ['--resume', '{id}'] } };
+    const own = await startTestDaemon({ home, agents: [fragile] });
+    try {
+      const saved = (id: string) =>
+        (JSON.parse(fs.readFileSync(path.join(home, 'sessions.json'), 'utf8')) as { meta: { id: string; conversation?: { id?: string }; archivedAt?: number } }[]).find((r) => r.meta.id === id)?.meta;
+      const s = await createSession(own.daemon, { agentId: 'fragile', cwd: own.workDir, name: 'fragile' });
+      await eventually(async () => (await getSession(own.daemon, s.id)).status === 'exited', 10_000, 'the program ended');
+      const conversation = await eventually(() => saved(s.id)?.conversation?.id, 5_000, 'the conversation is saved');
+      expect((await http(own.daemon, 'POST', `/host/v1/sessions/${s.id}/archive`, { body: {} })).status).toBe(200);
+
+      fs.writeFileSync(program, 'no longer a program');
+      for (const mode of ['new', 'resume', 'restart']) {
+        const res = await http<SessionInfo & { error?: string }>(own.daemon, 'POST', `/host/v1/sessions/${s.id}/restart`, { body: { mode } });
+        expect([res.status, res.body.status], `${mode}: ${JSON.stringify(res.body).slice(0, 200)}`).toEqual([200, 'exited']);
+        expect(res.body.exitReason, mode).toMatch(/^Failed to start: /);
+      }
+      // It is back in the lists, where its screen says what happened; and no new conversation took the place of its own.
+      const after = await getSession(own.daemon, s.id);
+      expect(after.archivedAt).toBeUndefined();
+      expect((await http<string>(own.daemon, 'GET', `/host/v1/sessions/${s.id}/transcript`)).body).toContain('Failed to start: ');
+      await sleep(1_000);
+      expect(saved(s.id)).toMatchObject({ conversation: { id: conversation } });
+      // A new session with it: made, and stopped with the same words.
+      const born = await http<SessionInfo>(own.daemon, 'POST', '/host/v1/sessions', { body: { agentId: 'fragile', cwd: own.workDir } });
+      expect([born.status, born.body.status]).toEqual([200, 'exited']);
+      expect(born.body.exitReason).toMatch(/^Failed to start: /);
+    } finally {
+      await own.cleanup();
+    }
+  });
+
   test.skipIf(process.platform === 'win32')('a POSIX shell runs interactively: prompt, command, result', async () => {
     const s = await createSession(ctx.daemon, { agentId: 'ps', cwd: ctx.workDir, cols: 120, rows: 30 });
     const c = await TermClient.direct(ctx.daemon, s.id, { cols: 120, rows: 30 });
@@ -223,5 +293,16 @@ describe('interactive sessions', () => {
     });
     expect(missing.status).toBe(400);
     expect(missing.body.error).toMatch(/does not exist/);
+    // A file is no folder to work in: not for a new session, and not for one whose folder gave way to a file since.
+    const folder = path.join(ctx.workDir, 'was-a-folder');
+    fs.mkdirSync(folder);
+    const s = await createSession(ctx.daemon, { agentId: 'fixture', cwd: folder });
+    await http(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/terminate`);
+    fs.rmSync(folder, { recursive: true, maxRetries: 10, retryDelay: 200 });
+    fs.writeFileSync(folder, 'a file now');
+    const gone = await http<{ error: string; code: string }>(ctx.daemon, 'POST', `/host/v1/sessions/${s.id}/restart`);
+    expect([gone.status, gone.body.code]).toEqual([422, 'bad-cwd']);
+    expect(gone.body.error).toMatch(/no longer exists/);
+    expect((await http<{ code: string }>(ctx.daemon, 'POST', '/host/v1/sessions', { body: { agentId: 'fixture', cwd: folder } })).body.code).toBe('bad-cwd');
   });
 });

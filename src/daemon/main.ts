@@ -31,9 +31,9 @@ function out(line = ''): void {
   process.stdout.write(line + '\n');
 }
 
+/** The command cannot go on: it ends with this line and exit code 1 (see the end of this file). */
 function fail(message: string): never {
-  process.stderr.write(`asterism: ${message}\n`);
-  process.exit(1);
+  throw new Error(message);
 }
 
 function local() {
@@ -238,4 +238,13 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err: unknown) => fail(err instanceof Error ? err.message : String(err)));
+main().catch((err: unknown) => {
+  process.stderr.write(`asterism: ${err instanceof Error ? err.message : String(err)}\n`);
+  // The exit code is set and the command is left to end by itself. A process.exit() here, in
+  // the moment after two requests to the service, makes Node on Windows end with an assertion
+  // of its own ("!(handle->flags & UV_HANDLE_CLOSING)") and with its exit code, not this one.
+  process.exitCode = 1;
+  // Something still open (a service that failed half-way through its start) does not keep
+  // the command waiting: it is ended, once that moment has passed.
+  setTimeout(() => process.exit(1), 2_000).unref();
+});

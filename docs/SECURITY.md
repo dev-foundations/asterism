@@ -215,8 +215,12 @@ orchestrator*, shows how to turn it on).
   that exists on one of the machine's own drives: on Windows not a network or device path
   (`\\server\share`), which the machine would sign in to with your account just to look.
   At most 20 a minute, counted when the call arrives. Resume is not a new session: it
-  launches again one you already have, whatever it runs and wherever it is, and sends
-  nothing to it.
+  launches again one you already have, whatever it runs and wherever it is, as you made
+  it and with nothing of the orchestrator's own. "As you made it" includes the arguments
+  you gave that session, which go with every launch of it: a message you typed among them
+  (`claude "fix the tests"` in **New session**) is said again in the conversation that
+  continues, and a shell you started with a script to run runs it again, at the
+  orchestrator's Resume as at your own.
 - **The first message.** A session it starts can carry a first message, which Asterism
   gives to Claude Code or Codex as the last argument of the launch (as in `claude "fix the
   tests"`), once: Resume and New conversation never send it again. It is never typed into

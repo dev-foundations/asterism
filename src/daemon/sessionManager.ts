@@ -129,6 +129,14 @@ const CODEX_START_WINDOW_MS = 30_000;
 const CODEX_ENTER_WINDOW_MS = 10_000;
 const CLOCK_SLACK_MS = 2_000;
 
+function isFolder(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function cleanText(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined;
   const t = value.replace(/[\x00-\x1f\x7f]/g, ' ').trim();
@@ -235,13 +243,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     if (!profile) throw new HttpError(400, `Unknown agent "${req?.agentId}"`, 'unknown-agent');
     const cwd = typeof req.cwd === 'string' ? req.cwd.trim() : '';
     if (!cwd || !path.isAbsolute(cwd)) throw new HttpError(400, 'Working directory must be an absolute path', 'bad-cwd');
-    let isDir = false;
-    try {
-      isDir = fs.statSync(cwd).isDirectory();
-    } catch {
-      isDir = false;
-    }
-    if (!isDir) throw new HttpError(400, `Working directory does not exist: ${cwd}`, 'bad-cwd');
+    if (!isFolder(cwd)) throw new HttpError(400, `Working directory does not exist: ${cwd}`, 'bad-cwd');
     const args = Array.isArray(req.args) ? req.args.filter((a) => typeof a === 'string').slice(0, 64) : [];
     const prompt = firstPrompt(req.prompt, profile);
 
@@ -301,7 +303,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     if (s.running) throw new HttpError(409, 'Session is still running', 'session-running');
     const profile = this.opts.agents.get(s.meta.agentId);
     if (!profile) throw new HttpError(422, `Agent "${s.meta.agentId}" is no longer configured`, 'unknown-agent');
-    if (!fs.existsSync(s.meta.cwd)) throw new HttpError(422, `Working directory no longer exists: ${s.meta.cwd}`, 'bad-cwd');
+    if (!isFolder(s.meta.cwd)) throw new HttpError(422, `Working directory no longer exists: ${s.meta.cwd}`, 'bad-cwd');
     const env = { ...(await this.opts.env.get()), ...(profile.env ?? {}) };
     // Reading the environment can take a moment (a PowerShell or login shell run): meanwhile
     // the session may have been deleted, or launched by another request.
@@ -312,9 +314,16 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     const launch = this.opts.agents.launchFor(profile, plan.args, env, plan.conversation);
     // Relaunching brings an archived session back (a hub before 0.5 shows it as a stopped one).
     s.setArchived(false);
+    const conversation = s.meta.conversation;
     s.meta.conversation = plan.state;
-    s.restart(launch, env, plan.label);
-    this.runs.set(id, { form: plan.form, launchedAt: Date.now(), wrapped: typeof launch.args === 'string', maybeEmpty: plan.maybeEmpty });
+    try {
+      s.restart(launch, env, plan.label);
+      this.runs.set(id, { form: plan.form, launchedAt: Date.now(), wrapped: typeof launch.args === 'string', maybeEmpty: plan.maybeEmpty });
+    } catch (err) {
+      // As for a new session: its screen and its state say why. Nothing ran, so the conversation it had is still its own.
+      s.meta.conversation = conversation;
+      this.opts.log.warn('session failed to start', { id, error: String(err) });
+    }
     this.schedulePersist();
     return s.info;
   }

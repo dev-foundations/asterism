@@ -165,13 +165,23 @@ export function readOrchestratorConfig(dir: string): OrchestratorConfig {
   return normalizeOrchestrator(readJson<{ orchestrator?: unknown }>(path.join(dir, 'config.json'))?.orchestrator);
 }
 
+/** config.json as it is on disk at this moment cannot be read, so nothing was written over it. */
+export class ConfigUnreadableError extends Error {}
+
 export function saveConfig(dir: string, cfg: DaemonConfig): void {
   const file = path.join(dir, 'config.json');
   // The orchestrator's block lives in the file (see readOrchestratorConfig): what was loaded
   // at the start may be older than what the file says now, and must not be written over it.
   const next: DaemonConfig = { ...cfg };
   delete next.orchestrator;
-  const live = readJson<{ orchestrator?: unknown }>(file)?.orchestrator;
+  let live: unknown;
+  try {
+    live = readConfigFile(file)?.orchestrator;
+  } catch {
+    // People edit this file while the service runs. One that is a comma short at this moment
+    // still holds that edit, and the orchestrator's block: saving over it would lose both.
+    throw new ConfigUnreadableError(`${file} cannot be read as it is now (is it valid JSON?), so it was not written over. Correct it and try again.`);
+  }
   if (live !== undefined) next.orchestrator = normalizeOrchestrator(live);
   writeJsonAtomic(file, next);
 }

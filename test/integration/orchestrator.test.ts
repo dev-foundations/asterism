@@ -722,6 +722,15 @@ describe('what it changes, at the manage level', () => {
     const running = await tool(ctx.daemon, 'resume_session', { session: id });
     expect(running.status).toBe(409);
     expect(running.body.code).toBe('session-running');
+
+    // Nor does New conversation, which the user asks for in the window: another conversation, with nothing said in it.
+    await http(ctx.daemon, 'POST', `/host/v1/sessions/${id}/terminate`);
+    expect((await http(ctx.daemon, 'POST', `/host/v1/sessions/${id}/restart`, { body: { mode: 'new' } })).status).toBe(200);
+    const third = await eventually(() => launches()[before + 2], 10_000, 'the third launch');
+    expect(third.args).toEqual(['--session-id', expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+    expect(third.args[1]).not.toBe(first.args[1]);
+    // The session still says what it was created with.
+    expect((await getSession(ctx.daemon, id)).prompt).toBe(prompt);
     c.close();
   });
 
@@ -844,7 +853,7 @@ describe('what it changes, at the manage level', () => {
     c.close();
   });
 
-  test('Resume undoes a stop wherever the session is and whatever it runs: it starts nothing new, and types nothing', async () => {
+  test('Resume undoes a stop wherever the session is and whatever it runs: the same session, launched again as its user made it', async () => {
     // No machine is listed for new sessions, and a shell is none the orchestrator could start.
     setOrchestrator(ctx, { level: 'manage', createOn: [] });
     const shell = await createSession(ctx.daemon, { agentId: 'ps', cwd: folder(), name: 'a shell of mine' });
@@ -861,6 +870,21 @@ describe('what it changes, at the manage level', () => {
     // It is running: a second Resume is refused.
     expect((await tool(ctx.daemon, 'resume_session', { session: shell.id })).body.code).toBe('session-running');
     await http(ctx.daemon, 'POST', `/host/v1/sessions/${shell.id}/terminate`);
+
+    // "As its user made it" is with its arguments, at every launch. A message the user typed among them
+    // (claude "fix the tests") is therefore said again, in the conversation that is continued: the one way
+    // a Resume says anything, and what the user's own Resume does too.
+    const launched = launches().length;
+    const typed = await createSession(ctx.daemon, { agentId: 'claude', cwd: folder(), name: 'typed by me', args: ['Fix the tests of this folder'] });
+    const first = await eventually(() => launches()[launched], 10_000, 'the launch');
+    expect(first.args).toEqual(['Fix the tests of this folder', '--session-id', expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+    await inState(ctx.daemon, typed.id, 'idle');
+    await text(ctx.daemon, 'stop_session', { session: typed.id });
+    await hostStopped(ctx.daemon, typed.id);
+    expect(await text(ctx.daemon, 'resume_session', { session: typed.id })).toMatch(/is running again: Claude Code continues that session's conversation\./);
+    const second = await eventually(() => launches()[launched + 1], 10_000, 'the second launch');
+    expect(second.args).toEqual(['Fix the tests of this folder', '--resume', first.args[2]]);
+    await http(ctx.daemon, 'POST', `/host/v1/sessions/${typed.id}/terminate`);
   });
 
   test('it renames a session and files it under a project', async () => {

@@ -294,6 +294,17 @@ describe('the orchestrator’s settings in config.json', () => {
     saveConfig(dir, { ...cfg, hostToken: 'rotated-again' });
     expect(onDisk()).toBeUndefined();
     expect(readOrchestratorConfig(dir)).toEqual({ level: 'off', createOn: [] });
+
+    // The user is in the middle of an edit, a comma short: the file is not written over, or the edit would be lost.
+    const halfEdited = '{ "port": 7431, "bindTailscale": false\n  "orchestrator": { "level": "manage", "createOn": ["davinci"] } }';
+    fs.writeFileSync(file, halfEdited);
+    expect(() => saveConfig(dir, { ...cfg, hostToken: 'rotated-once-more' })).toThrow(/config\.json cannot be read as it is now \(is it valid JSON\?\), so it was not written over/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(halfEdited);
+    expect(fs.readdirSync(dir)).toEqual(['config.json']);
+    // A file that is not there is no edit to lose: the settings in use are saved.
+    fs.rmSync(file);
+    saveConfig(dir, { ...cfg, hostToken: 'rotated-once-more' });
+    expect((JSON.parse(fs.readFileSync(file, 'utf8')) as { hostToken: string }).hostToken).toBe('rotated-once-more');
   });
 });
 

@@ -87,6 +87,25 @@ describe('who may use the listener other machines reach', () => {
   });
 });
 
+describe('a file saved in one step', () => {
+  test('a save that cannot be finished changes nothing and leaves no temporary file behind', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-save-'));
+    try {
+      const file = path.join(dir, 'config.json');
+      writeJsonAtomic(file, { hostToken: 'kept' });
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ hostToken: 'kept' });
+      // A folder where the file was: the new content cannot be put in its place.
+      fs.rmSync(file);
+      fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+      expect(() => writeJsonAtomic(file, { hostToken: 'new' })).toThrow();
+      expect(fs.readdirSync(dir)).toEqual(['config.json']);
+      expect(fs.readdirSync(file)).toEqual(['in the way']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // Windows has no such modes: there the data folder is under the account's own profile.
 describe.skipIf(process.platform === 'win32')('what holds tokens and logs is the owner\'s alone (macOS and Linux)', () => {
   const mode = (file: string) => (fs.statSync(file).mode & 0o777).toString(8);
@@ -107,6 +126,51 @@ describe.skipIf(process.platform === 'win32')('what holds tokens and logs is the
     const file = path.join(dir, 'by-the-log', 'logs', 'orchestrator.log');
     new Logger({ file }).info('a call');
     expect([mode(path.dirname(path.dirname(file))), mode(path.dirname(file)), mode(file)]).toEqual(['700', '700', '600']);
+  });
+});
+
+describe('a log file', () => {
+  const FULL = 5 * 1024 * 1024;
+  let dir: string;
+  beforeAll(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-log-'));
+  });
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  /** A log one line short of full. */
+  function almostFull(name: string): string {
+    const file = path.join(dir, name, 'daemon.log');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, `${'x'.repeat(FULL - 10)}\n`);
+    return file;
+  }
+  const lines = (text: string) => text.split('\n').filter(Boolean).map((line) => line.replace(/^\S+ /, ''));
+
+  test('at 5 MB it gives way to a new one, and is kept as .1 in place of the one before', () => {
+    const file = almostFull('turned');
+    fs.writeFileSync(`${file}.1`, 'the one before\n');
+    new Logger({ file }).info('the line that did not fit');
+    expect(fs.statSync(`${file}.1`).size).toBe(FULL - 9);
+    expect(lines(fs.readFileSync(file, 'utf8'))).toEqual(['INFO  [asterism] the line that did not fit']);
+  });
+
+  test('when it cannot (another program holds one of the two), no line is lost: the log goes on in the same file', () => {
+    const file = almostFull('held');
+    // A folder in the way: the file cannot take that name, as when the other one is held open.
+    fs.mkdirSync(path.join(`${file}.1`, 'in the way'), { recursive: true });
+    const log = new Logger({ file });
+    log.info('first');
+    log.child('sessions').warn('second', { id: 'abc' });
+    expect(lines(fs.readFileSync(file, 'utf8').slice(FULL - 9))).toEqual(['INFO  [asterism] first', 'WARN  [sessions] second {"id":"abc"}']);
+    // The way is free again: it is tried once more a megabyte later, not at every line.
+    fs.rmSync(`${file}.1`, { recursive: true });
+    log.info('third');
+    expect(fs.existsSync(`${file}.1`)).toBe(false);
+    for (let i = 0; i < 11; i++) log.info('y'.repeat(100_000));
+    log.info('after');
+    expect(fs.statSync(`${file}.1`).size).toBeGreaterThan(FULL + 1_000_000);
+    expect(fs.statSync(file).size).toBeLessThan(300_000);
+    expect(lines(fs.readFileSync(file, 'utf8')).at(-1)).toBe('INFO  [asterism] after');
   });
 });
 

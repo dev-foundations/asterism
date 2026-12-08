@@ -3,12 +3,11 @@
 // 2025-11-25) and without (2026-07-28).
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { INSTRUCTIONS, TOOLS } from '../../src/daemon/orchestratorTools.ts';
-import { TermClient, createSession, eventually, getSession, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, freePort, getSession, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 const MAIN = path.resolve(import.meta.dirname, '..', '..', 'src', 'daemon', 'main.ts');
 const IS_WINDOWS = process.platform === 'win32';
@@ -20,17 +19,6 @@ interface Response {
   id: string | number | null;
   result?: Json;
   error?: { code: number; message: string; data?: Json };
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as net.AddressInfo;
-      server.close(() => resolve(port));
-    });
-  });
 }
 
 /** An MCP client reduced to what it puts on the wire. */

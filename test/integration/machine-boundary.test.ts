@@ -273,3 +273,31 @@ describe('what is asked of a machine is answered by that machine', () => {
     expect(got.join('')).not.toContain('this-machines-token');
   });
 });
+
+describe('how long a machine is given to answer', () => {
+  test('a request that changes a session is given longer than a question, and is not taken for lost', async () => {
+    const id = 'takes-its-time';
+    const s = await standIn(id, {
+      onRequest: (req, res) => {
+        if (req.url !== '/host/v1/sessions') return false;
+        // As a machine whose login shell takes its time to say what the environment is.
+        setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(req.method === 'POST' ? session('made-slowly') : [])), 12_000);
+        return true;
+      },
+    });
+    expect((await add(s)).status).toBe(200);
+    await eventually(async () => (await machine(id))?.status === 'online', 10_000, 'the stand-in online');
+    const started = Date.now();
+    const [made, asked] = await Promise.all([
+      http<SessionInfo>(hub.daemon, 'POST', `/api/machines/${id}/sessions`, { body: { agentId: 'fixture', cwd: hub.workDir } }),
+      hub.daemon.hub.link(id).request('GET', '/sessions').then(
+        () => 'answered',
+        (err: Error) => err.message,
+      ),
+    ]);
+    expect([made.status, made.body.id]).toEqual([200, 'made-slowly']);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(11_500);
+    // A question that long without an answer is one to a machine that is not there.
+    expect(asked).toMatch(/^stand-in is unreachable: /);
+  });
+});

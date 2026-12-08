@@ -31,7 +31,15 @@ export interface MachineRecord {
   isLocal: boolean;
 }
 
+/** A machine answers a question within this, or counts as unreachable. */
 const REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * A request that changes something is given longer, because the machine may need it and the
+ * request is not one to send twice: before a launch it reads the account's environment (up to
+ * 15 s on Windows), and it waits for a program to close before it ends its processes (up to
+ * 8 s). `asterism mcp` gives a tool call 30 s.
+ */
+const CHANGE_TIMEOUT_MS = 25_000;
 const PING_EVERY_MS = 10_000;
 const MAX_BACKOFF_MS = 30_000;
 // A machine is another computer: what it sends is read up to a length, never as much as it likes.
@@ -366,7 +374,7 @@ export class MachineLink extends EventEmitter<{ changed: []; unreadable: [what: 
           ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(method === 'GET' ? REQUEST_TIMEOUT_MS : CHANGE_TIMEOUT_MS),
         // The token goes to the machine it is for, and its answer comes from there: never from
         // wherever that machine says to ask instead.
         redirect: 'error',

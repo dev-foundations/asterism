@@ -25,7 +25,7 @@ const PARSE_LOW_WATER = 1024 * 1024;
 /** A client whose socket buffers this much stops receiving live output and is resynced later. */
 const CLIENT_LAG_HIGH = 4 * 1024 * 1024;
 const CLIENT_LAG_LOW = 256 * 1024;
-/** Output within this window after a keystroke is treated as echo, not agent activity. */
+/** Output within this window after a keystroke is treated as echo: it does not start activity (see onPtyOutput). */
 const ECHO_WINDOW_MS = 350;
 const IDLE_AFTER_MS = 2_500;
 const EPHEMERAL_GRACE_MS = 15_000;
@@ -459,7 +459,10 @@ export class Session extends EventEmitter<SessionEvents> {
   private onPtyOutput(data: string): void {
     const now = Date.now();
     this.lastOutputAt = now;
-    if (now - (this.lastInputAt ?? 0) > ECHO_WINDOW_MS) this.markBusy();
+    // What follows a key is taken for its echo, which is no work: it does not make a quiet
+    // session busy. One that is busy stays busy while it prints, whoever types meanwhile
+    // (a message written to an agent that is still answering).
+    if (this.activity === 'busy' || now - (this.lastInputAt ?? 0) > ECHO_WINDOW_MS) this.markBusy();
     this.feed(data);
   }
 

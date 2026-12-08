@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import xtermHeadless from '@xterm/headless';
@@ -170,6 +171,21 @@ export async function eventually<T>(fn: () => T | Falsy | Promise<T | Falsy>, ti
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A port nothing listens on right now. For a service that an `asterism` command has to find:
+ * the command looks for it at the port in config.json, and at 7420 when the file names none.
+ */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as net.AddressInfo;
+      server.close(() => resolve(port));
+    });
+  });
+}
 
 /**
  * A terminal viewer as the UI implements it: a WebSocket feeding a terminal emulator

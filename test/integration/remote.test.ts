@@ -271,11 +271,19 @@ describe('token rotation', () => {
     const saved = fs.readFileSync(file);
     try {
       const old = own.daemon.config.hostToken;
-      // A folder where the file was: the new configuration cannot be put in its place.
+      // The file in the middle of an edit by hand, a comma short: it is not written over, and the page is told why.
+      const halfEdited = saved.toString('utf8').replace(',', ' ');
+      fs.writeFileSync(file, halfEdited);
+      const editing = await http<{ error: string; code: string }>(own.daemon, 'POST', '/api/local/rotate-token');
+      expect([editing.status, editing.body.code]).toEqual([409, 'config-unreadable']);
+      expect(editing.body.error).toBe(`${file} cannot be read as it is now (is it valid JSON?), so it was not written over. Correct it and try again.`);
+      expect(fs.readFileSync(file, 'utf8')).toBe(halfEdited);
+      expect(own.daemon.config.hostToken).toBe(old);
+      // A folder where the file was: the same answer, and nothing is put in its place.
       fs.rmSync(file);
       fs.mkdirSync(file);
-      const rotated = await http(own.daemon, 'POST', '/api/local/rotate-token');
-      expect(rotated.status).toBe(500);
+      const rotated = await http<{ code: string }>(own.daemon, 'POST', '/api/local/rotate-token');
+      expect([rotated.status, rotated.body.code]).toEqual([409, 'config-unreadable']);
       expect(own.daemon.config.hostToken).toBe(old);
       expect((await http(own.daemon, 'GET', '/host/v1/info', { token: old })).status).toBe(200);
       // This computer still answers its own hub, whose link holds the token that was in use.

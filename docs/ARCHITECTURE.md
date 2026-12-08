@@ -73,7 +73,9 @@ conversations* below.
   terminal itself falls 8 MB behind, the pseudoconsole is paused, which is ordinary flow
   control.
 - **Status.** `busy` means output that is not just the echo of a keystroke in the last
-  2.5 s. `attention` means a BEL, OSC 9 or OSC 777 notification since the last keystroke.
+  2.5 s: what comes within 0.35 s of a key does not make a quiet session busy, and a busy
+  one stays busy for as long as it prints, also while someone types into it. `attention`
+  means a BEL, OSC 9 or OSC 777 notification since the last keystroke.
   The title comes from OSC 0/2. These are standard terminal signals; the service never
   scrapes the screen. (The orchestrator's `read_screen` hands a screen's text to the agent
   that asked for it; no status comes from that text.)

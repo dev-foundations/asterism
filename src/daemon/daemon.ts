@@ -6,7 +6,7 @@ import { pipeline, type Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { APP_ID, type AccessGrant, type HostFeature, type JoinRequest } from '../shared/protocol.ts';
 import { AgentRegistry } from './agents.ts';
-import { defaultDataDir, loadConfig, newToken, saveConfig, writeJsonAtomic, type DaemonConfig } from './config.ts';
+import { ConfigUnreadableError, defaultDataDir, loadConfig, newToken, saveConfig, writeJsonAtomic, type DaemonConfig } from './config.ts';
 import { EnvProvider } from './env.ts';
 import { HttpError, bearerToken, parseCookies, readJsonBody, rejectUpgrade, safeEqual, sendError, sendJson } from './http.ts';
 import { createHostApi, windowsBuild } from './hostApi.ts';
@@ -209,7 +209,13 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
       // Saved before it is used: a token that could not be written must not replace the one
       // in use (this hub's own link would keep the old one, and so would the next start).
       const hostToken = newToken();
-      saveConfig(dir, { ...config, hostToken });
+      try {
+        saveConfig(dir, { ...config, hostToken });
+      } catch (err) {
+        // Not a fault of the service: someone is editing the file. Said as it is.
+        if (err instanceof ConfigUnreadableError) throw new HttpError(409, err.message, 'config-unreadable');
+        throw err;
+      }
       config.hostToken = hostToken;
       // Sockets opened with the old token (other hubs, and this hub's own link) are closed;
       // 4401 is not terminal for the UI, so local viewers reattach with the new token.
