@@ -137,9 +137,8 @@ can narrow it further.
 - On Windows an agent that npm installed is a batch file (`claude.cmd`) that runs `node`
   by name, and `cmd.exe`, which runs it, looks for a program in the session's folder before
   the PATH. So such an agent is not started in a folder that holds a `node` program of its
-  own (`node.cmd`, `node.exe`, `node.bat`… every extension in `PATHEXT` but `.js`, which
-  npm's batch file leaves out): that file would run in its place, before the agent could
-  ask whether you trust the folder. The session says so and starts nothing; move or
+  own (`node.cmd`, `node.exe`, `node.js`… any extension in `PATHEXT`): that file would run
+  in its place, before the agent could ask whether you trust the folder. The session says so and starts nothing; move or
   rename the file, or start the agent in another folder. A batch file that runs other
   programs by name has the same weakness for them, which Asterism cannot see.
 - The folder browser lists folder names only, and only for authenticated callers, who

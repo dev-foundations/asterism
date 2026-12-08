@@ -305,9 +305,31 @@ describe('interactive sessions', () => {
   // An agent npm installed is a batch file that runs node by name, and cmd.exe looks in the folder first.
   test.runIf(process.platform === 'win32')('a batch-file agent is not started in a folder that holds a node program of its own', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
-    // npm's own shim, down to what matters here: node by name, and .JS out of PATHEXT.
+    // npm's own batch file, as npm writes it into node_modules\.bin, for a cli.js beside it.
     const shim = path.join(home, 'npmlike.cmd');
-    fs.writeFileSync(shim, '@ECHO off\r\nSETLOCAL\r\nSET "_prog=node"\r\nSET PATHEXT=%PATHEXT:;.JS;=;%\r\n"%_prog%" "%~dp0\\cli.js" %*\r\n');
+    fs.writeFileSync(
+      shim,
+      [
+        '@ECHO off',
+        'GOTO start',
+        ':find_dp0',
+        'SET dp0=%~dp0',
+        'EXIT /b',
+        ':start',
+        'SETLOCAL',
+        'CALL :find_dp0',
+        '',
+        'IF EXIST "%dp0%\\node.exe" (',
+        '  SET "_prog=%dp0%\\node.exe"',
+        ') ELSE (',
+        '  SET "_prog=node"',
+        '  SET PATHEXT=%PATHEXT:;.JS;=;%',
+        ')',
+        '',
+        'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\cli.js" %*',
+        '',
+      ].join('\r\n'),
+    );
     const own = await startTestDaemon({ home, agents: [{ id: 'npmlike', name: 'Npm-like', kind: 'agent', command: shim }] });
     try {
       // A repository just cloned, with a node.cmd of its own.

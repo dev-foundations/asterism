@@ -157,16 +157,17 @@ export function buildLaunch(resolvedPath: string, args: string[], env: Env, plat
 /**
  * Why a launch through cmd.exe must not start in this folder, or undefined. An agent that npm
  * installed on Windows is a batch file that runs `node` by name, and cmd.exe looks for a program
- * in the current folder before the PATH: a node.cmd, node.exe… in the session's folder (a
- * repository just cloned, say) would run in place of Node, before the agent could ask whether
- * to trust the folder. The batch file takes .JS out of PATHEXT, so a node.js there is not one.
+ * in the current folder before the PATH: a node.cmd, node.exe, node.js… in the session's folder
+ * (a repository just cloned, say) would run in place of Node, before the agent could ask whether
+ * to trust the folder. Every extension of PATHEXT counts, .JS too: npm's batch file takes .JS
+ * out of PATHEXT, but its `endLocal` puts it back before cmd.exe looks for `node`.
  */
 export function batchLaunchProblem(launch: LaunchSpec, cwd: string, env: Env, agentName: string): string | undefined {
   if (typeof launch.args !== 'string') return undefined;
   const exts = (envGet(env, 'PATHEXT') ?? '.COM;.EXE;.BAT;.CMD')
     .split(';')
     .map((e) => e.trim().toLowerCase())
-    .filter((e) => e && e !== '.js');
+    .filter(Boolean);
   const found = exts.map((e) => `node${e}`).find((name) => fs.statSync(path.join(cwd, name), { throwIfNoEntry: false })?.isFile());
   if (!found) return undefined;
   return `${found} in this folder would run in place of Node: ${agentName} is a batch file, which looks for Node in this folder before anywhere else. Move or rename ${found}, or start ${agentName} in another folder`;

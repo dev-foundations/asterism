@@ -460,12 +460,15 @@ describe('command resolution', () => {
       const env = { PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.JS' };
       const problem = () => batchLaunchProblem(shim, folder, env, 'Claude Code');
       expect(problem()).toBeUndefined();
-      // npm's batch file takes .JS out of PATHEXT, and cmd.exe does not run a folder.
-      fs.writeFileSync(path.join(folder, 'node.js'), '');
+      // cmd.exe does not run a folder.
       fs.mkdirSync(path.join(folder, 'node.exe'));
       expect(problem()).toBeUndefined();
+      // npm's batch file takes .JS out of PATHEXT, and puts it back before cmd.exe looks for node.
+      fs.writeFileSync(path.join(folder, 'node.js'), '');
+      expect(problem()).toBe('node.js in this folder would run in place of Node: Claude Code is a batch file, which looks for Node in this folder before anywhere else. Move or rename node.js, or start Claude Code in another folder');
+      // The first in PATHEXT's order.
       fs.writeFileSync(path.join(folder, 'node.vbs'), '');
-      expect(problem()).toBe('node.vbs in this folder would run in place of Node: Claude Code is a batch file, which looks for Node in this folder before anywhere else. Move or rename node.vbs, or start Claude Code in another folder');
+      expect(problem()).toMatch(/^node\.vbs in this folder /);
       // Without PATHEXT, cmd.exe's own list; first in its order.
       fs.writeFileSync(path.join(folder, 'node.cmd'), '');
       fs.writeFileSync(path.join(folder, 'node.com'), '');
