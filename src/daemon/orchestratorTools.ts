@@ -80,7 +80,7 @@ export const TOOLS: ToolDefinition[] = [
     level: 'read',
     title: 'List sessions',
     description:
-      'Every session on every machine, with its state: needs_you (it rang or sent a notice and waits for the user), working (printing output right now), idle (running and quiet), starting, stopped (its program ended; resume_session launches it again), unreachable (its machine is not connected: this is the last that was known). Start here for a digest. A state does not say whether the work is finished: read_screen shows what a session says. Archived sessions are listed only with archived: true.',
+      'Every session on every machine, with its state: needs_you (it rang or sent a notice and waits for the user), working (printing output right now), idle (running and quiet), starting (launched, nothing on its screen yet), stopped (its program ended; resume_session launches it again), unreachable (its machine is not connected: this is the last that was known). Start here for a digest. A state does not say whether the work is finished: read_screen shows what a session says. Archived sessions are listed only with archived: true.',
     inputSchema: {
       type: 'object',
       properties: {

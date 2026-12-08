@@ -77,8 +77,19 @@ const MARK_SETTLE_MS = 3_000;
 const json = (data: unknown) => JSON.stringify(data, null, 2);
 const sessionPath = (id: string, rest = '') => `/sessions/${encodeURIComponent(id)}${rest}`;
 
-function stateOf(m: MachineView, s: SessionInfo): SessionState {
-  return STATE_OF[sessionTone(s, m.status === 'online')];
+/**
+ * A session's state as the orchestrator names it: what the UI shows, with one difference. A
+ * program that was launched and has printed nothing since is starting, not idle. In the UI that
+ * is a moment of a grey dot above an empty screen. An agent reads "idle" as "it has nothing to
+ * do", and wait_for_sessions would take a session it has just started for one that is done.
+ * Both times are the machine's own, so its clock does not matter. On Windows the pseudoterminal
+ * writes first, a moment after the launch, and that counts as output: there this covers only
+ * that moment (ARCHITECTURE.md, States).
+ */
+export function stateOf(m: Pick<MachineView, 'status'>, s: Pick<SessionInfo, 'status' | 'activity' | 'attention' | 'startedAt' | 'lastOutputAt'>): SessionState {
+  const state = STATE_OF[sessionTone(s, m.status === 'online')];
+  if (state === 'idle' && s.startedAt !== undefined && (s.lastOutputAt === undefined || s.lastOutputAt < s.startedAt)) return 'starting';
+  return state;
 }
 
 /**

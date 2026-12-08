@@ -221,8 +221,18 @@ One of your agents can ask about the other sessions, and manage them if you allo
   screen, a sentence for a change. A refusal is an HTTP error whose message says what the
   user can do about it; the bridge passes it on as a failed tool call.
 - **States.** `needs_you`, `working`, `idle`, `starting`, `stopped`, `unreachable`, from
-  the function the UI's status pills use (`sessionTone` in `protocol.ts`). There is no
-  "finished": the tools say so, and the agent reads the screen to judge.
+  the function the UI's status pills use (`sessionTone` in `protocol.ts`), with one
+  difference (`stateOf` in `orchestrator.ts`): a program that was launched and has printed
+  nothing since is `starting`, where the UI shows a moment of Idle above an empty screen.
+  An agent would read `idle` as "nothing to do", and `wait_for_sessions` would take a
+  session it has just started for one that is done. On Windows this covers only the
+  first moment: the pseudoterminal sends requests of its own when it opens (`ESC[?9001h`
+  and `ESC[?1004h`, 0.1 s after the launch on Windows 11), the machine counts them as
+  output, and so a session there is `working` for its first 2.5 s and `idle` after that,
+  even above a screen that is still empty. The rule about ending a program is the
+  machine's own (`isWorking`) and does not change: a session that is `starting` in this
+  sense can be stopped or archived. There is no "finished": the tools say so, and the
+  agent reads the screen to judge.
 - **Reading a screen.** `GET sessions/:id/screen?lines=N` (feature `screen`): the host
   waits until the headless terminal has parsed what it received (`term.write('', cb)`),
   then gives the last lines as plain text: scrollback and screen, or only the full-screen

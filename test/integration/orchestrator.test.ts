@@ -135,7 +135,14 @@ async function fixture(d: Daemon, cwd: string, req: Partial<CreateSessionRequest
 }
 
 const inState = (d: Daemon, id: string, state: string, args: Record<string, unknown> = {}) =>
-  eventually(async () => ((await row(d, id, args))?.state === state ? true : undefined), 15_000, `${id} is ${state}`);
+  eventually(async () => {
+    if ((await row(d, id, args))?.state !== state) return undefined;
+    // A list gives the hub's last news of a session. One that has only just printed can still
+    // read as idle there for a moment, while its machine, which is asked again before a session
+    // is stopped or archived, already says busy. Idle is what both say.
+    if (state === 'idle' && (await getSession(d, id)).activity !== 'idle') return undefined;
+    return true;
+  }, 15_000, `${id} is ${state}`);
 
 async function working(d: Daemon, cwd: string, req: Partial<CreateSessionRequest> = {}): Promise<{ s: SessionInfo; c: TermClient }> {
   const made = await fixture(d, cwd, req);
@@ -729,6 +736,33 @@ describe('what it changes, at the manage level', () => {
     const second = await eventually(() => launches()[before + 1], 10_000, 'the second launch');
     expect(second.args).toEqual(['resume', conversation]);
     c.close();
+  });
+
+  test('a session it has just started is not idle, and a wait for idle does not answer at once', async () => {
+    setOrchestrator(ctx, { level: 'manage', createOn: [localName] });
+    const made = JSON.parse(await text(ctx.daemon, 'create_session', { machine: localName, agent: 'claude', folder: folder(), name: 'just started', prompt: 'Say when you are done' })) as { started: boolean; session: Row };
+    expect(made.started).toBe(true);
+    const id = made.session.id;
+    // Launched a moment ago: nothing on its screen yet, or its first lines on their way.
+    expect(['starting', 'working']).toContain(made.session.state);
+    expect(made.session.quiet_seconds).toBeUndefined();
+
+    // "Tell me when it is done", asked at once.
+    const waited = JSON.parse(await text(ctx.daemon, 'wait_for_sessions', { sessions: [id], until: ['idle'], timeout_seconds: 30 })) as { met: boolean; waited_seconds: number; sessions: Row[] };
+    expect(waited.met).toBe(true);
+    expect(waited.sessions).toMatchObject([{ id, state: 'idle' }]);
+    // Not at once: by then it has printed, and been quiet for a while.
+    expect(waited.waited_seconds).toBeGreaterThanOrEqual(1);
+    expect(await text(ctx.daemon, 'read_screen', { session: id })).toMatch(/, idle, quiet for \d+ s\.\n[\s\S]*MESSAGE in [0-9a-f-]{36}/);
+
+    // Stopped and launched again, it is starting once more: what it showed before does not count.
+    await text(ctx.daemon, 'stop_session', { session: id });
+    await hostStopped(ctx.daemon, id);
+    await inState(ctx.daemon, id, 'stopped');
+    await text(ctx.daemon, 'resume_session', { session: id });
+    const again = JSON.parse(await text(ctx.daemon, 'wait_for_sessions', { sessions: [id], until: ['idle'], timeout_seconds: 30 })) as { met: boolean; waited_seconds: number };
+    expect(again).toMatchObject({ met: true });
+    expect(again.waited_seconds).toBeGreaterThanOrEqual(1);
   });
 
   test.runIf(IS_WINDOWS)('a first message of several lines is refused where the agent is a batch file, which would cut it', async () => {

@@ -8,7 +8,7 @@ import { AgentRegistry, builtinAgents } from '../../src/daemon/agents.ts';
 import { loadConfig, normalizeOrchestrator, readOrchestratorConfig, saveConfig } from '../../src/daemon/config.ts';
 import { takesFirstMessage } from '../../src/daemon/conversations.ts';
 import { Logger } from '../../src/daemon/logger.ts';
-import { LIST_CHARS_MAX, LIST_MAX, fitting } from '../../src/daemon/orchestrator.ts';
+import { LIST_CHARS_MAX, LIST_MAX, fitting, stateOf } from '../../src/daemon/orchestrator.ts';
 import { INSTRUCTIONS, SESSION_STATES, TOOLS, checkArguments, describeTool } from '../../src/daemon/orchestratorTools.ts';
 import { SCREEN_CHARS_MAX, SCREEN_LINES_DEFAULT, SCREEN_LINES_MAX, screenLines, tailText } from '../../src/daemon/screen.ts';
 import { PROMPT_MAX, hiddenFromOrchestrator, normalizePrompt, projectOf, promptProblem, sessionKey, sessionTone } from '../../src/shared/protocol.ts';
@@ -25,7 +25,7 @@ describe('a first prompt', () => {
       'Fix the failing test in src/app.ts, then run npm test',
       'Line one\nline two\n\tindented',
       'Say "hello" & goodbye | 100% done > out.txt',
-      'Revisa los vídeos del canal y dime cuáles faltan',
+      'Revisa las páginas de la guía y dime cuáles faltan',
       '日本語のプロンプトです',
       '3 things: a, b and c',
       'x'.repeat(PROMPT_MAX - 2) + ' y',
@@ -306,6 +306,29 @@ describe('what the UI and the orchestrator name the same way', () => {
     expect(sessionTone(s({ status: 'starting', attention: true }))).toBe('starting');
     expect(sessionTone(s({ status: 'exited', attention: true }))).toBe('exited');
     expect(sessionTone(s({ activity: 'busy', attention: true }), false)).toBe('offline');
+  });
+
+  test('one difference: a program that has printed nothing since it was launched is starting to the orchestrator, not idle', () => {
+    const online = { status: 'online' } as const;
+    const s = (over: Record<string, unknown>) => ({ status: 'running', activity: 'idle', attention: false, startedAt: 1_000, ...over }) as Parameters<typeof stateOf>[1];
+    // Launched, and nothing on its screen yet: the UI's grey dot, which an agent would read as "nothing to do".
+    expect(sessionTone(s({}))).toBe('idle');
+    expect(stateOf(online, s({}))).toBe('starting');
+    // It has printed (in the same millisecond, even) and is quiet now.
+    expect(stateOf(online, s({ lastOutputAt: 1_200 }))).toBe('idle');
+    expect(stateOf(online, s({ lastOutputAt: 1_000 }))).toBe('idle');
+    // Launched again (Resume): what it printed before does not count.
+    expect(stateOf(online, s({ startedAt: 5_000, lastOutputAt: 1_200 }))).toBe('starting');
+    expect(stateOf(online, s({ startedAt: 5_000, lastOutputAt: 5_300 }))).toBe('idle');
+    // Every other state is the one the UI shows.
+    expect(stateOf(online, s({ activity: 'busy', lastOutputAt: 1_200 }))).toBe('working');
+    expect(stateOf(online, s({ attention: true }))).toBe('needs_you');
+    expect(stateOf(online, s({ status: 'starting' }))).toBe('starting');
+    expect(stateOf(online, s({ status: 'exited', lastOutputAt: 1_200 }))).toBe('stopped');
+    expect(stateOf(online, s({ status: 'exited' }))).toBe('stopped');
+    expect(stateOf({ status: 'offline' }, s({}))).toBe('unreachable');
+    // No time of the launch: nothing to go by, so it stays what the UI shows.
+    expect(stateOf(online, s({ startedAt: undefined }))).toBe('idle');
   });
 
   test('a session’s project, and whether it is hidden by itself or with its project', () => {

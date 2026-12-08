@@ -212,13 +212,16 @@ orchestrator*, shows how to turn it on).
   (`--dangerously-skip-permissions`, `--yolo` and the like), a first message there is as
   good as running commands on that machine.** Leave such machines out of `createOn`, or
   accept that.
-- **Ending things.** It never ends a program that is working (starting, or output in the
-  last 2.5 s). Stop and archive are refused then: by the hub, from what the machine says
-  at that moment, and archive once more by the machine itself, because the request never
-  carries `force`. Delete works only on a session that is already archived. So one call
-  can at most stop or archive a session that is quiet or waiting for you, which Resume
-  and Restore undo; removing a session from Asterism takes two calls (archive, then
-  delete), and even then the agent's own history of the conversation is not touched.
+- **Ending things.** It never ends a program that is working: one its machine is
+  launching at that very moment, or one that printed in the last 2.5 s. Stop and archive
+  are refused then: by the hub, from what the machine says at that moment, and archive
+  once more by the machine itself, because the request never carries `force`. A session
+  that the tools call `starting`, launched and with nothing printed yet, is not working
+  in that sense: it can be stopped or archived like a quiet one. Delete works only on a
+  session that is already archived. So one call can at most stop or archive a session
+  that is quiet or waiting for you, which Resume and Restore undo; removing a session
+  from Asterism takes two calls (archive, then delete), and even then the agent's own
+  history of the conversation is not touched.
 - **Never, at any level:** typing into a session or answering what it asks, reading files
   or conversation histories, passing arguments to an agent, adding, removing or changing
   machines, changing settings, seeing or touching what you hid.
