@@ -387,6 +387,8 @@ export interface OrchestratorView {
   hiddenProjects: string[];
   /** By session key. */
   marks: Record<string, OrchestratorMark>;
+  /** Why it is off whatever config.json says: the file that lists what is hidden cannot be used. */
+  problem?: string;
 }
 
 /** PUT /api/orchestrator/hidden: hide a session or a whole project from the orchestrator, or show it again. */

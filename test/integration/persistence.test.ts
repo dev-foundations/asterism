@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import type { HubState } from '../../src/shared/protocol.ts';
+import type { HubState, SessionInfo } from '../../src/shared/protocol.ts';
 import { SHELL_PROMPT, TermClient, createSession, eventually, getSession, http, isAlive, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
@@ -258,11 +258,27 @@ describe('a saved list that cannot be used', () => {
 
   test('sessions are restored one by one: one that cannot be is dropped, the file kept as it was', async () => {
     const broken = record('bad-args', 'broken');
-    const text = JSON.stringify([record('kept-session', 'kept'), null, { ...broken, meta: { ...broken.meta, args: 'not a list' } }]);
+    // Records a hub could not read: restored, they would run here and be listed nowhere.
+    const { createdAt: _createdAt, ...noDate } = record('no-date', 'edited by hand').meta;
+    const unlisted = [
+      { ...record('no-date', 'edited by hand'), meta: noDate },
+      { ...record('odd-date', 'edited by hand'), meta: { ...record('odd-date', 'edited by hand').meta, createdAt: 'yesterday' } },
+      { ...record('no-kind', 'edited by hand'), meta: { ...record('no-kind', 'edited by hand').meta, agentKind: undefined } },
+      record('two words', 'an id no version made'),
+    ];
+    const text = JSON.stringify([record('kept-session', 'kept'), null, { ...broken, meta: { ...broken.meta, args: 'not a list' } }, ...unlisted]);
     const own = await startIn(homeWith({ 'sessions.json': text }));
     try {
       expect((await getSession(own.daemon, 'kept-session')).name).toBe('kept');
       expect((await http(own.daemon, 'GET', '/host/v1/sessions/bad-args')).status).toBe(404);
+      // What this machine has is what its hub lists: nothing was left out on the way.
+      expect((await http<SessionInfo[]>(own.daemon, 'GET', '/host/v1/sessions')).body.map((s) => s.id)).toEqual(['kept-session']);
+      const listed = await eventually(async () => {
+        const local = (await http<HubState>(own.daemon, 'GET', '/api/state')).body.machines.find((m) => m.isLocal);
+        return local?.status === 'online' ? local : undefined;
+      }, 10_000, 'this computer is online');
+      expect(listed.sessions.map((s) => s.id)).toEqual(['kept-session']);
+      expect(read(path.join(own.home, 'logs', 'daemon.log'))).not.toMatch(/sent something this version cannot read/);
       expect(keptAside(own.home, 'sessions.json')).toEqual([text]);
       // Saved once without them, so the next start finds only what it can use.
       const file = path.join(own.home, 'sessions.json');

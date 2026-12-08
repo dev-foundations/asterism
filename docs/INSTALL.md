@@ -365,7 +365,9 @@ Mac, `~/.local/share/asterism/` on Linux) add one of these:
   session to change, and points you to one.
 - `manage`: it also starts, renames, moves to a project, stops, archives, restores,
   resumes and deletes sessions. `createOn` lists the machines where it may start them, by
-  the name the Machines page shows; without it, it starts none.
+  the name the Machines page shows; without it, it starts none. Two machines with the
+  same name are listed by their ids instead, which the orchestrator's `list_machines`
+  gives.
 
 Do not restart the service for this (that would end this PC's sessions): the file is read
 at every call, and **Settings → Orchestrator** shows the new level within seconds. Keep

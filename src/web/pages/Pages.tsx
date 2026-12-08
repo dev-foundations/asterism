@@ -661,6 +661,11 @@ function OrchestratorSection({ dataDir }: { dataDir?: string }) {
             <div className="label">What an agent may do with your sessions</div>
             <div className="desc">
               {view.level === 'off' && <>No agent can see or change your sessions through {APP_NAME}. </>}
+              {view.problem && (
+                <span style={{ color: 'var(--warning-text)' }} data-testid="orchestrator-problem">
+                  {view.problem}{' '}
+                </span>
+              )}
               {view.level === 'read' && <>An agent that runs <span className="mono">asterism mcp</span> on this computer can list your sessions on every machine and read their screens. It cannot change them. </>}
               {view.level === 'manage' && (
                 <>

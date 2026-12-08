@@ -8,7 +8,7 @@ import { AgentRegistry, builtinAgents } from '../../src/daemon/agents.ts';
 import { loadConfig, normalizeOrchestrator, readOrchestratorConfig, saveConfig } from '../../src/daemon/config.ts';
 import { takesFirstMessage } from '../../src/daemon/conversations.ts';
 import { Logger } from '../../src/daemon/logger.ts';
-import { LIST_CHARS_MAX, LIST_MAX, fitting, stateOf } from '../../src/daemon/orchestrator.ts';
+import { LIST_CHARS_MAX, LIST_MAX, fitting, folderProblem, stateOf } from '../../src/daemon/orchestrator.ts';
 import { INSTRUCTIONS, SESSION_STATES, TOOLS, checkArguments, describeTool } from '../../src/daemon/orchestratorTools.ts';
 import { SCREEN_CHARS_MAX, SCREEN_LINES_DEFAULT, SCREEN_LINES_MAX, screenLines, tailText } from '../../src/daemon/screen.ts';
 import { PROMPT_MAX, hiddenFromOrchestrator, normalizePrompt, projectOf, promptProblem, sessionKey, sessionTone } from '../../src/shared/protocol.ts';
@@ -346,5 +346,24 @@ describe('what the UI and the orchestrator name the same way', () => {
     // A project's name is exact: another case is another project in every list.
     expect(hiddenFromOrchestrator(view, 'm2', { id: 'def', group: 'private', cwd: '/w/open' })).toBe(false);
     expect(hiddenFromOrchestrator(undefined, 'm1', { id: 'abc', group: '', cwd: '/w/open' })).toBe(false);
+  });
+});
+
+describe('the folder it starts a session in', () => {
+  test('on Windows, one on the machine’s own drives: a network or device path would make the machine sign in elsewhere to look', () => {
+    for (const folder of ['C:\\Users\\me\\project', 'd:/work/site', 'Z:\\']) expect(folderProblem(folder, 'win32'), folder).toBeUndefined();
+    for (const folder of ['\\\\build-server\\share\\project', '//build-server/share', '\\\\?\\C:\\Users\\me', '\\\\.\\pipe\\x', '\\\\?\\UNC\\build-server\\share', '\\/build-server/share']) {
+      expect(folderProblem(folder, 'win32'), folder).toMatch(/not on a network or device path/);
+    }
+    for (const folder of ['project', '.\\project', 'C:project', '\\Users\\me', '/home/me/project', 'C:']) expect(folderProblem(folder, 'win32'), folder).toMatch(/must be an absolute path on that machine, like C:\\/);
+  });
+
+  test('elsewhere, an absolute path', () => {
+    for (const platform of ['linux', 'darwin']) {
+      for (const folder of ['/home/me/project', '/', '//server/share']) expect(folderProblem(folder, platform), folder).toBeUndefined();
+      for (const folder of ['project', './project', '~/project', 'C:\\Users\\me']) expect(folderProblem(folder, platform), folder).toMatch(/must be an absolute path on that machine, like \/home/);
+    }
+    expect(folderProblem('', 'win32')).toBe('Which folder?');
+    expect(folderProblem('', 'linux')).toBe('Which folder?');
   });
 });

@@ -76,6 +76,8 @@ describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)'
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-orch-ui-'));
     const agentHome = path.join(home, 'agent-home');
     fs.mkdirSync(agentHome, { recursive: true });
+    // The list of what is hidden, cut short as a disk that filled up leaves a file (see the second test).
+    fs.writeFileSync(path.join(home, 'orchestrator.json'), '{"hiddenSessions":["');
     ctx = await startTestDaemon({ home, agentHome, agents: fakeAgentProfiles(home, agentHome) });
     const state = await eventually(async () => {
       const s = (await http<HubState>(ctx.daemon, 'GET', '/api/state')).body;
@@ -112,6 +114,22 @@ describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)'
     expect((await page.textContent('[data-testid="orchestrator-level"]'))?.trim()).toBe('Off');
     expect(await page.textContent(settings)).toContain('No agent can see or change your sessions');
     expect((await tool('list_sessions')).status).toBe(403);
+  });
+
+  test('while orchestrator.json cannot be read it stays off whatever the level, and Settings says why', async () => {
+    const file = path.join(ctx.home, 'orchestrator.json');
+    setOrchestrator({ level: 'read' });
+    expect((await tool('list_sessions')).body.code).toBe('orchestrator-unreadable');
+    expect((await page.textContent('[data-testid="orchestrator-level"]'))?.trim()).toBe('Off');
+    expect(await page.textContent('[data-testid="orchestrator-problem"]')).toContain(`${file} cannot be used (it is not valid JSON)`);
+    expect(await page.textContent('[data-testid="orchestrator-problem"]')).toMatch(/repaired, or deleted to start again with nothing hidden/);
+    // Deleted, as the text says: the next call finds that out, and the open window with it.
+    fs.rmSync(file);
+    expect((await tool('list_sessions')).status).toBe(200);
+    await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Read only', { timeout: 15_000 });
+    expect(await page.locator('[data-testid="orchestrator-problem"]').count()).toBe(0);
+    setOrchestrator({ level: 'off' });
+    await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Off', { timeout: 15_000 });
   });
 
   test('turned on in config.json, the open window shows the new level without a reload', async () => {

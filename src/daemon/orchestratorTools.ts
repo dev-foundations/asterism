@@ -115,7 +115,7 @@ export const TOOLS: ToolDefinition[] = [
     level: 'read',
     title: 'Wait for sessions',
     description:
-      'Waits until one of the given sessions is in one of the `until` states, and answers at once when one already is. When the time runs out it answers with met: false: call it again to keep waiting. For "tell me when X finishes": wait, then read_screen to see how it ended.',
+      'Waits until one of the given sessions is in one of the `until` states, and answers at once when one already is: met is true, and reached names them. When the time runs out it answers with met: false: call it again to keep waiting. It also answers, with met: false and no_longer_there, when one of them is deleted or hidden meanwhile. For "tell me when X finishes": wait, then read_screen to see how it ended.',
     inputSchema: {
       type: 'object',
       properties: {

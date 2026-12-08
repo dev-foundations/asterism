@@ -243,10 +243,11 @@ One of your agents can ask about the other sessions, and manage them if you allo
 - **Lists** stay small enough to remain in the agent's conversation: at most 100 sessions
   and about 36,000 characters an answer, with a line that says how many were left out.
 - **Waiting.** `wait_for_sessions` keeps its request open and looks again whenever a
-  machine reports a change (the hub's `machine` event); nothing polls. It answers at once
-  when a session is already in a wanted state, and with `met: false` when its time is up
-  (45 s unless asked otherwise, 300 s at most: clients end a tool call after a time of
-  their own).
+  machine reports a change (the hub's `machine` event) or is removed; nothing polls. It
+  answers at once when a session is already in a wanted state (`met: true`, with
+  `reached`), and with `met: false` when its time is up (45 s unless asked otherwise,
+  300 s at most: clients end a tool call after a time of their own) or when one of its
+  sessions is deleted or hidden meanwhile (`no_longer_there`).
 - **A first message.** `POST sessions` takes `prompt` (feature `prompt`). The host checks
   it (`promptProblem`) and gives it to that launch only, as the last argument, after the
   ones that choose the conversation (`claude --session-id <id> "<message>"`); the
@@ -263,10 +264,14 @@ One of your agents can ask about the other sessions, and manage them if you allo
   goes when the session is restored, the one for stopping when it runs again, and
   everything about a session goes with the session. What a machine sent just before a
   change can arrive after the answer that reported it, so a mark younger than 3 s is
-  judged a moment later.
+  judged a moment later. A removed machine's marks go with it; what was hidden there is
+  kept, for the day the machine is added again. Only a missing file means "nothing
+  hidden": one that cannot be read, or does not hold its two lists, turns the
+  orchestrator off (`problem` in the view), is never written over, and is read again at
+  every call until it can be used.
 - **For the UI.** `state.orchestrator` and the `orchestrator` event carry the level,
-  `createOn`, what is hidden and the marks; `show-session` asks the open windows to offer
-  a session. `config.json` is watched (every 2 s), so a level edited by hand shows in an
+  `createOn`, what is hidden, the marks and that `problem`; `show-session` asks the open
+  windows to offer a session. `config.json` is watched (every 2 s), so a level edited by hand shows in an
   open window.
 - **The log** is a second logger, on `logs/orchestrator.log`. A call's arguments go
   there, and of what it learned only counts and ids: never text from a session.

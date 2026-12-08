@@ -27,7 +27,7 @@ import {
   type SessionTone,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
-import { readJson, readOrchestratorConfig, writeJsonAtomic, type OrchestratorConfig } from './config.ts';
+import { readOrchestratorConfig, writeJsonAtomic, type OrchestratorConfig } from './config.ts';
 import { HttpError } from './http.ts';
 import type { Hub, MachineLink } from './hub.ts';
 import { Logger } from './logger.ts';
@@ -114,8 +114,42 @@ export function fitting<T>(rows: T[]): T[] {
   return rows.slice(0, count);
 }
 
-function mayCreateOn(config: OrchestratorConfig, m: MachineView): boolean {
-  return config.createOn.some((x) => x === m.id || x.toLowerCase() === m.name.toLowerCase());
+const sharesItsName = (m: MachineView, all: MachineView[]) => all.some((x) => x.id !== m.id && x.name.toLowerCase() === m.name.toLowerCase());
+
+/**
+ * Whether the user listed this machine. A name counts only while one machine has it: a machine
+ * that joins says its own name, and taking a listed one must not list it too.
+ */
+function mayCreateOn(config: OrchestratorConfig, m: MachineView, all: MachineView[]): boolean {
+  const byName = !sharesItsName(m, all);
+  return config.createOn.some((x) => x === m.id || (byName && x.toLowerCase() === m.name.toLowerCase()));
+}
+
+/**
+ * Why the orchestrator does not start a session in this folder of a machine, or undefined. The
+ * machine looks whether the folder exists, and to look at a network path (\\server\share)
+ * Windows first signs in to that server with the account's own credentials. A folder the
+ * orchestrator names can come from a screen it read, so only one on the machine's own drives
+ * is passed on. The user's own New session takes any folder.
+ */
+export function folderProblem(folder: string, platform: string): string | undefined {
+  if (!folder) return 'Which folder?';
+  if (platform !== 'win32') return folder.startsWith('/') ? undefined : 'The folder must be an absolute path on that machine, like /home/me/project';
+  if (/^[\\/]{2}/.test(folder)) {
+    return 'The orchestrator starts sessions only in a folder on one of that machine’s own drives, not on a network or device path (\\\\server\\share, \\\\?\\C:\\…). The user can start one there in Asterism.';
+  }
+  return /^[a-z]:[\\/]/i.test(folder) ? undefined : 'The folder must be an absolute path on that machine, like C:\\Users\\me\\project';
+}
+
+/** A name a machine gives, as part of one line of an answer: a line break in it would pass for a line of the answer's own. */
+function inLine(text: string, max = 80): string {
+  return text.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max);
+}
+
+/** A time as an answer gives it; undefined for a number that is no time. */
+function isoTime(t: number): string | undefined {
+  const date = new Date(t);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
 /** Arguments as the audit log keeps them: whole when they are what a tool takes, cut when they are not. */
@@ -139,8 +173,14 @@ export class Orchestrator {
   private readonly hiddenSessions = new Set<string>();
   private readonly hiddenProjects = new Set<string>();
   private readonly marks = new Map<string, OrchestratorMark>();
+  /**
+   * Why orchestrator.json cannot be used, while it cannot. What the user hid is then not known,
+   * so the orchestrator is off, whatever config.json says, and the file is left as it is.
+   */
+  private unreadable?: string;
   /** Calls waiting for a session to change. */
   private readonly waiters = new Set<() => void>();
+  /** When each session of the last minute was started, or is being started. */
   private created: number[] = [];
   private lastConfig?: string;
   /** Machines whose marks are looked at again in a moment (see reconcile). */
@@ -149,7 +189,11 @@ export class Orchestrator {
     this.reconcile(m);
     for (const check of [...this.waiters]) check();
   };
-  private readonly onMachineRemoved = (id: string) => this.forgetMachine(id);
+  private readonly onMachineRemoved = (id: string) => {
+    this.forgetMachine(id);
+    // A call that waits for one of its sessions has nothing left to wait for.
+    for (const check of [...this.waiters]) check();
+  };
   private readonly onConfigFile = () => void this.config();
 
   constructor(deps: OrchestratorDeps) {
@@ -161,7 +205,8 @@ export class Orchestrator {
     deps.hub.on('machine', this.onMachine);
     deps.hub.on('removed', this.onMachineRemoved);
     const config = this.config();
-    if (config.level !== 'off') deps.log.info('the orchestrator is on', { level: config.level, createOn: config.createOn.length });
+    if (this.unreadable) deps.log.error('orchestrator.json cannot be used: the orchestrator is off until it can be', { file: this.file, reason: this.unreadable });
+    else if (config.level !== 'off') deps.log.info('the orchestrator is on', { level: config.level, createOn: config.createOn.length });
     // The level is edited by hand while the service runs: open windows must not keep showing the old one.
     fs.watchFile(this.configFile, { interval: 2_000, persistent: false }, this.onConfigFile);
   }
@@ -177,22 +222,43 @@ export class Orchestrator {
   // ------------------------------------------------------------------ what the UI sees and sets
 
   view(): OrchestratorView {
+    this.usable();
     return this.viewOf(this.config());
   }
 
   private viewOf(config: OrchestratorConfig): OrchestratorView {
     return {
-      level: config.level,
+      level: this.unreadable ? 'off' : config.level,
       createOn: config.createOn,
       hiddenSessions: [...this.hiddenSessions],
       hiddenProjects: [...this.hiddenProjects],
       marks: Object.fromEntries(this.marks),
+      ...(this.unreadable ? { problem: this.whyOff() } : {}),
     };
+  }
+
+  /** Said to the user in Settings, and to the agent by every tool, while orchestrator.json cannot be used. */
+  private whyOff(): string {
+    return `${this.file} cannot be used (${this.unreadable}). It lists what is hidden from the orchestrator, so the orchestrator stays off until that file is repaired, or deleted to start again with nothing hidden. No restart is needed.`;
+  }
+
+  /**
+   * False while orchestrator.json cannot be used. Each call looks again, so that the user can
+   * repair or delete the file while the service runs: a restart would end this PC's sessions.
+   */
+  private usable(): boolean {
+    if (!this.unreadable) return true;
+    this.load();
+    if (this.unreadable) return false;
+    this.deps.log.info('orchestrator.json can be used again');
+    this.deps.broadcast({ type: 'orchestrator', orchestrator: this.viewOf(this.config()) });
+    return true;
   }
 
   /** The user hides a session or a whole project from the orchestrator, or shows it again. */
   setHidden(req: HideRequest): OrchestratorView {
     if (typeof req?.hidden !== 'boolean') throw new HttpError(400, 'hidden must be true or false');
+    if (!this.usable()) throw new HttpError(409, this.whyOff(), 'orchestrator-unreadable');
     if (typeof req.project === 'string') {
       const project = req.project.trim();
       if (!project || project.length > 300) throw new HttpError(400, 'Which project?');
@@ -200,10 +266,10 @@ export class Orchestrator {
       if (req.hidden) this.hiddenProjects.add(project);
       else this.hiddenProjects.delete(project);
     } else if (typeof req.machineId === 'string' && typeof req.sessionId === 'string') {
-      const link = this.deps.hub.link(req.machineId);
       const key = sessionKey(req.machineId, req.sessionId);
+      // Shown again also when its machine is no longer in the list: what was hidden there outlives it (forgetMachine).
       if (!req.hidden) this.hiddenSessions.delete(key);
-      else if (!link.sessions.has(req.sessionId)) throw new HttpError(404, 'Session not found', 'session-not-found');
+      else if (!this.deps.hub.link(req.machineId).sessions.has(req.sessionId)) throw new HttpError(404, 'Session not found', 'session-not-found');
       else if (this.hiddenSessions.size >= HIDDEN_MAX) throw new HttpError(400, 'Too many hidden sessions');
       else this.hiddenSessions.add(key);
     } else {
@@ -249,6 +315,7 @@ export class Orchestrator {
         'orchestrator-off',
       );
     }
+    if (!this.usable()) throw new HttpError(403, `The orchestrator is off on this computer for now, and only the user can change that. ${this.whyOff()}`, 'orchestrator-unreadable');
     if (tool.level === 'manage' && config.level !== 'manage') {
       throw new HttpError(
         403,
@@ -292,7 +359,8 @@ export class Orchestrator {
   // ------------------------------------------------------------------ read
 
   private listMachines(config: OrchestratorConfig): Outcome {
-    const machines = this.machines().map((m) => ({
+    const all = this.machines();
+    const machines = all.map((m) => ({
       name: m.name,
       id: m.id,
       this_computer: m.isLocal ? true : undefined,
@@ -301,7 +369,7 @@ export class Orchestrator {
       system: m.info?.os.name,
       asterism: m.info?.appVersion,
       home_folder: m.info?.homeDir,
-      may_start_sessions: config.level === 'manage' && mayCreateOn(config, m),
+      may_start_sessions: config.level === 'manage' && mayCreateOn(config, m, all),
       agents: m.info?.agents
         .filter((x) => x.kind === 'agent')
         .map((x) => ({ id: x.id, name: x.name, installed: x.available, version: x.version, takes_first_message: x.prompt === true && m.info?.features?.includes('prompt') === true })),
@@ -364,7 +432,7 @@ export class Orchestrator {
     const quiet = isQuiet(state) && s.lastOutputAt !== undefined ? `, quiet for ${Math.max(0, Math.round((Date.now() - s.lastOutputAt) / 1000))} s` : '';
     const total = Number.isFinite(got.totalLines) && got.totalLines > screen.lines ? ` of ${got.totalLines}` : '';
     const header = [
-      `${JSON.stringify(s.name)} (${s.id}): ${s.agentName} on ${m.name}, ${state}${quiet}.`,
+      `${JSON.stringify(s.name)} (${s.id}): ${inLine(s.agentName)} on ${inLine(m.name)}, ${state}${quiet}.`,
       screen.lines
         ? `Below are the last ${screen.lines}${total} lines of what it shows${got.alternate === true ? ' (it draws full-screen: this is its visible view, there is nothing above it)' : ''}${screen.clipped || got.clipped === true ? ' (cut to fit)' : ''}.`
         : 'It shows nothing yet.',
@@ -406,11 +474,15 @@ export class Orchestrator {
     };
     return new Promise((resolve) => {
       let timer: NodeJS.Timeout | undefined;
-      const finish = (found: ReturnType<typeof look>, why: 'met' | 'timeout' | 'cancelled') => {
+      const finish = (found: ReturnType<typeof look>, cancelled = false) => {
         if (timer) clearTimeout(timer);
         this.waiters.delete(check);
         signal.removeEventListener('abort', cancel);
-        const met = why === 'met';
+        // What was asked for: one of them in one of those states. A session that went away ends the wait as well, and is not that.
+        const met = found.reached.length > 0;
+        const unmet = found.gone.length
+          ? 'None of them reached those states. The wait ended because the sessions under no_longer_there were deleted, or hidden by the user: wait again for the others.'
+          : 'None of them reached those states in time: call wait_for_sessions again to keep waiting.';
         const waited = Math.round((Date.now() - started) / 1000);
         // The ones that got there first, in case the answer cannot hold them all.
         const reached = new Set(found.reached);
@@ -422,24 +494,22 @@ export class Orchestrator {
             reached: found.reached.length ? found.reached : undefined,
             no_longer_there: found.gone.length ? found.gone : undefined,
             waited_seconds: waited,
-            note: [met ? undefined : 'None of them reached those states in time: call wait_for_sessions again to keep waiting.', shown.some((r) => r.from_program !== undefined) ? FROM_PROGRAM : undefined]
-              .filter(Boolean)
-              .join(' ') || undefined,
+            note: [met ? undefined : unmet, shown.some((r) => r.from_program !== undefined) ? FROM_PROGRAM : undefined].filter(Boolean).join(' ') || undefined,
             not_shown: rows.length > shown.length ? `${rows.length - shown.length} more of the sessions you named: list_sessions gives their state` : undefined,
             sessions: shown,
           }),
-          log: { met, waited, ...(why === 'cancelled' ? { cancelled: true } : {}) },
+          log: { met, waited, ...(found.gone.length ? { gone: found.gone.length } : {}), ...(cancelled ? { cancelled: true } : {}) },
         });
       };
       const check = () => {
         const found = look();
-        if (found.reached.length || found.gone.length) finish(found, 'met');
+        if (found.reached.length || found.gone.length) finish(found);
       };
-      const cancel = () => finish(look(), 'cancelled');
+      const cancel = () => finish(look(), true);
       const first = look();
-      if (first.reached.length || first.gone.length) return finish(first, 'met');
-      if (signal.aborted) return finish(first, 'cancelled');
-      timer = setTimeout(() => finish(look(), 'timeout'), seconds * 1000);
+      if (first.reached.length || first.gone.length) return finish(first);
+      if (signal.aborted) return finish(first, true);
+      timer = setTimeout(() => finish(look()), seconds * 1000);
       this.waiters.add(check);
       signal.addEventListener('abort', cancel, { once: true });
     });
@@ -457,10 +527,13 @@ export class Orchestrator {
 
   private async createSession(a: Args, config: OrchestratorConfig): Promise<Outcome> {
     const m = this.machine(a.machine as string);
-    if (!mayCreateOn(config, m)) {
+    const all = this.machines();
+    if (!mayCreateOn(config, m, all)) {
+      // Its name names it only while no other machine has the same one.
+      const shared = sharesItsName(m, all);
       throw new HttpError(
         403,
-        `The user has not allowed the orchestrator to start sessions on ${m.name}. They list the machines in config.json: "orchestrator": { "level": "manage", "createOn": [${JSON.stringify(m.name)}] }.`,
+        `The user has not allowed the orchestrator to start sessions on ${m.name}. They list the machines in config.json: "orchestrator": { "level": "manage", "createOn": [${JSON.stringify(shared ? m.id : m.name)}] }${shared ? `, this one by its id, because more than one machine is called ${m.name}` : ''}.`,
         'create-not-allowed',
       );
     }
@@ -475,7 +548,8 @@ export class Orchestrator {
     if (agent.kind !== 'agent') throw new HttpError(403, `${agent.name} is a shell: the orchestrator starts agents only`, 'not-an-agent');
     if (!agent.available) throw new HttpError(422, `${agent.name} is not installed on ${m.name}`, 'agent-not-found');
     const folder = (a.folder as string).trim();
-    if (!folder) throw new HttpError(400, 'Which folder?', 'bad-cwd');
+    const noFolder = folderProblem(folder, link.info.os.platform);
+    if (noFolder) throw new HttpError(400, noFolder, 'bad-cwd');
     const prompt = typeof a.prompt === 'string' ? normalizePrompt(a.prompt) : '';
     if (prompt) {
       const problem = promptProblem(prompt);
@@ -493,18 +567,31 @@ export class Orchestrator {
     if (this.created.length >= CREATES_PER_MINUTE) {
       throw new HttpError(429, `The orchestrator started ${this.created.length} sessions in the last minute: wait before starting more`, 'too-many');
     }
+    // Counted before the machine is asked: calls that come together must not all find room.
+    this.created.push(now);
     const name = typeof a.name === 'string' ? a.name.trim() : '';
     const project = typeof a.project === 'string' ? a.project.trim() : '';
     const body: CreateSessionRequest = { agentId: agent.id, cwd: folder, persistent: true, ...(name ? { name } : {}), ...(project ? { group: project } : {}), ...(prompt ? { prompt } : {}) };
-    const created = await link.requestSession('POST', '/sessions', body);
-    this.created.push(now);
+    let created: SessionInfo;
+    try {
+      created = await link.requestSession('POST', '/sessions', body);
+    } catch (err) {
+      // A machine that refused started nothing, and that call does not count. After any other failure it may have.
+      if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+        const at = this.created.indexOf(now);
+        if (at >= 0) this.created.splice(at, 1);
+      }
+      throw err;
+    }
     link.remember(created);
     this.mark(m.id, created.id, 'created');
     const failed = created.status === 'exited';
-    return {
-      text: json({ started: !failed, note: failed ? 'The session was made, but its program did not start: see exit_reason.' : undefined, session: this.row(m, created) }),
-      log: { machine: m.id, session: created.id },
-    };
+    const log = { machine: m.id, session: created.id };
+    // As when it moves a session there: what is in a hidden project is out of its sight, also what it has just started.
+    if (this.isHidden(m.id, created)) {
+      return { text: `Done. ${inLine(created.name)} ${failed ? 'was made, though its program did not start' : 'is started'}, in a project the user hid from you: you will not see it.`, log };
+    }
+    return { text: json({ started: !failed, note: failed ? 'The session was made, but its program did not start: see exit_reason.' : undefined, session: this.row(m, created) }), log };
   }
 
   private async updateSession(a: Args): Promise<Outcome> {
@@ -675,7 +762,7 @@ export class Orchestrator {
       stopped_seconds_ago: running ? undefined : ago(s.exitedAt),
       exit_reason: running ? undefined : s.exitReason,
       resume: running || !s.resume ? undefined : RESUME_DOES[s.resume],
-      created: new Date(s.createdAt).toISOString(),
+      created: isoTime(s.createdAt),
       first_message: typeof s.prompt !== 'string' ? undefined : s.prompt.length > PROMPT_SHOWN ? `${s.prompt.slice(0, PROMPT_SHOWN)}…` : s.prompt,
       by_orchestrator: mark ? Object.keys(mark) : undefined,
       from_program: s.title || s.notice ? { title: s.title || undefined, notice: s.notice } : undefined,
@@ -760,21 +847,57 @@ export class Orchestrator {
     if (changed) this.changed();
   }
 
+  /**
+   * A machine the user removed: what the orchestrator did there is forgotten. What the user hid
+   * there is kept, so that the same machine, added again, does not show it. Settings lists
+   * it, and shows it again when asked.
+   */
   private forgetMachine(id: string): void {
     const prefix = `${id}/`;
     let changed = false;
     for (const key of this.marks.keys()) if (key.startsWith(prefix)) changed = this.marks.delete(key) || changed;
-    for (const key of this.hiddenSessions) if (key.startsWith(prefix)) changed = this.hiddenSessions.delete(key) || changed;
     if (changed) this.changed();
   }
 
+  /**
+   * Reads orchestrator.json. Only a file that does not exist says that nothing is hidden: one
+   * that cannot be read, or does not hold its two lists as they were saved, leaves that
+   * unknown (`unreadable`). The marks are not what keeps anything out of sight: of those,
+   * what can be used is used.
+   */
   private load(): void {
-    const saved = readJson<{ hiddenSessions?: unknown; hiddenProjects?: unknown; marks?: unknown }>(this.file);
-    const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x !== '').slice(0, HIDDEN_MAX) : []);
-    for (const key of strings(saved?.hiddenSessions)) this.hiddenSessions.add(key);
-    for (const name of strings(saved?.hiddenProjects)) this.hiddenProjects.add(name);
-    if (saved?.marks && typeof saved.marks === 'object' && !Array.isArray(saved.marks)) {
-      for (const [key, value] of Object.entries(saved.marks as Record<string, unknown>)) {
+    this.hiddenSessions.clear();
+    this.hiddenProjects.clear();
+    this.marks.clear();
+    this.unreadable = undefined;
+    let text: string;
+    try {
+      text = fs.readFileSync(this.file, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') this.unreadable = `it could not be read: ${code ?? String(err)}`;
+      return;
+    }
+    let saved: unknown;
+    try {
+      // Windows PowerShell 5.1 writes UTF-8 with a BOM; JSON.parse rejects it.
+      saved = JSON.parse(text.replace(/^﻿/, ''));
+    } catch {
+      this.unreadable = 'it is not valid JSON';
+      return;
+    }
+    const file = typeof saved === 'object' && saved !== null && !Array.isArray(saved) ? (saved as Record<string, unknown>) : undefined;
+    const names = (v: unknown): string[] | undefined => (v === undefined ? [] : Array.isArray(v) && v.every((x) => typeof x === 'string' && x !== '') ? (v as string[]) : undefined);
+    const sessions = names(file?.hiddenSessions);
+    const projects = names(file?.hiddenProjects);
+    if (!file || !sessions || !projects) {
+      this.unreadable = 'it does not hold the lists Asterism saved in it';
+      return;
+    }
+    for (const key of sessions) this.hiddenSessions.add(key);
+    for (const name of projects) this.hiddenProjects.add(name);
+    if (file.marks && typeof file.marks === 'object' && !Array.isArray(file.marks)) {
+      for (const [key, value] of Object.entries(file.marks as Record<string, unknown>)) {
         const v = (value ?? {}) as Record<string, unknown>;
         const mark: OrchestratorMark = {};
         for (const what of ['created', 'stopped', 'archived'] as const) if (typeof v[what] === 'number') mark[what] = v[what];
@@ -784,6 +907,8 @@ export class Orchestrator {
   }
 
   private save(): void {
+    // Never over a file that could not be read: it may still say what is hidden.
+    if (this.unreadable) return;
     try {
       writeJsonAtomic(this.file, { hiddenSessions: [...this.hiddenSessions], hiddenProjects: [...this.hiddenProjects], marks: Object.fromEntries(this.marks) });
     } catch (err) {

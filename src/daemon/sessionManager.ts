@@ -24,6 +24,7 @@ import {
 import type { EnvProvider } from './env.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
+import { isSessionInfo } from './machineData.ts';
 import { Session, clampSize, type ConversationState, type SessionMeta } from './session.ts';
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -194,6 +195,11 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
           startedAt: s.startedAt,
           next: this.nextStep(s.meta),
         });
+        // One that a hub cannot read (a record edited by hand) would exist here and be listed nowhere.
+        if (!isSessionInfo(session.info)) {
+          session.dispose();
+          throw new Error('its record does not hold what a session has');
+        }
         this.track(session);
         loaded.push(session);
       } catch (err) {

@@ -1,7 +1,8 @@
 // What another machine says about itself and its sessions, read before the hub keeps it or
 // passes it on. A machine is someone else's computer, or an older version of this program
 // with a config.json written by hand, and the UI trusts what the hub gives it: a text that
-// is not a text there is a page that shows nothing.
+// is not a text there is a page that shows nothing. A machine applies the same reading to the
+// session records it restores (sessionManager.ts), so that it runs no session a hub cannot list.
 import type { AgentInfo, HostInfo, OsInfo, SessionInfo, TailscaleSelf } from '../shared/protocol.ts';
 
 type Check = (value: unknown) => boolean;
