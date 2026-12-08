@@ -238,9 +238,9 @@ function hasParam(params: (number | number[])[], value: number): boolean {
 }
 
 /**
- * A genuine interactive console session: the program runs inside a Windows
- * pseudoconsole (ConPTY), exactly as in Windows Terminal or VS Code. The daemon only
- * relays keystrokes in and screen bytes out. A headless xterm mirrors the screen so any
+ * A genuine interactive console session: the program runs inside a pseudoterminal (a
+ * Windows pseudoconsole, ConPTY, or a Unix PTY), exactly as in Windows Terminal, VS Code or
+ * a terminal window of a Mac or Linux. The daemon only relays keystrokes in and screen bytes out. A headless xterm mirrors the screen so any
  * client can (re)attach at any time and see the exact current state.
  */
 export class Session extends EventEmitter<SessionEvents> {

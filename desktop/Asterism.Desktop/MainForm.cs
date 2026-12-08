@@ -10,7 +10,8 @@ namespace Asterism.Desktop;
 internal sealed class MainForm : Form
 {
     private const string AppTitle = "Asterism";
-    private const string UserAgentSuffix = " AsterismDesktop/0.8.0";
+    // The version comes from the project file, so it cannot fall behind it again.
+    private static readonly string UserAgentSuffix = $" AsterismDesktop/{typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "0"}";
 
     // The page's own colours (src/web/styles.css): background, and the icon bar / tab bar for the caption.
     private static readonly Color DarkBackground = Color.FromArgb(0x0A, 0x0E, 0x18);
@@ -155,7 +156,7 @@ internal sealed class MainForm : Form
 
         CoreWebView2 core = webView.CoreWebView2;
         CoreWebView2Settings settings = core.Settings;
-        settings.AreBrowserAcceleratorKeysEnabled = false; // Ctrl+W/T/N/R/F/L, F5, Ctrl+Tab... belong to the terminal
+        settings.AreBrowserAcceleratorKeysEnabled = false; // Ctrl+W/T/N/R/F/L, F5, Ctrl+Tab... belong to the page (the terminal, or the app's own shortcuts)
         settings.IsZoomControlEnabled = false;
         settings.IsPinchZoomEnabled = false;
         settings.IsSwipeNavigationEnabled = false;

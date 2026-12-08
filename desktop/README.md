@@ -2,7 +2,8 @@
 
 A small native Windows window (WinForms + WebView2) that hosts the daemon's web UI. It exists for one reason: in a
 browser tab, shortcuts such as Ctrl+W, Ctrl+T, Ctrl+N, Ctrl+R, Ctrl+F, Ctrl+L, F5 and Ctrl+Tab belong to the
-browser; here browser accelerator keys are disabled, so they reach the terminal in the page.
+browser; here browser accelerator keys are disabled, so they reach the page: the terminal gets them, except the
+few the app uses itself (Ctrl+Tab and Ctrl+Shift+Tab change tab; the list is in Settings).
 
 It is optional. The same UI works in any browser at `http://127.0.0.1:{port}`. Closing the window never stops the
 daemon; sessions keep running.

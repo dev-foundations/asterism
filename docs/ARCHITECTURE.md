@@ -133,8 +133,9 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
   for terminal bytes. After `attached` or `reset` the client resets its terminal to the
   given size and writes every following binary frame in order.
-- Hub API (`/api`, UI cookie): machines CRUD and reconnect; every session call proxied to
-  `/api/machines/:mid/...`; `events` socket (full state, then per-machine updates);
+- Hub API (`/api`, UI cookie): machines CRUD and reconnect; the session calls the UI makes (create,
+  change, restart, terminate, archive, restore, delete, transcript, the terminal itself)
+  and `fs`, passed on to the machine under `/api/machines/:mid/...`; `events` socket (full state, then per-machine updates);
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
   shared between the desktop app and the browser. `POST /api/machines/:mid/previews`
   (`{candidates}`) resolves a file on that machine and returns its preview address.

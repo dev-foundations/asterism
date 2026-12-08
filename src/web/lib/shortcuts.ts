@@ -46,7 +46,7 @@ export function matchShortcut(ev: KeyboardEvent, ctx: ShortcutContext): Shortcut
 }
 
 export const SHORTCUT_HELP: { keys: string; what: string }[] = [
-  { keys: 'Ctrl+Shift+N', what: 'New session' },
+  { keys: 'Ctrl+Shift+N, Ctrl+Shift+T', what: 'New session' },
   { keys: 'Ctrl+Shift+W', what: 'Close pane (the session keeps running)' },
   { keys: 'Ctrl+Shift+B', what: 'Show or hide the sessions panel' },
   { keys: 'Ctrl+Tab / Ctrl+Shift+Tab', what: 'Next / previous tab' },

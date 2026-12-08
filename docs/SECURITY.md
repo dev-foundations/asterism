@@ -312,7 +312,7 @@ administrators). On Linux, what the service prints to stderr goes to your journa
 | `logs/daemon.log` | Lifecycle and connection events (never terminal content or tokens) |
 | `logs/orchestrator.log` | Every call of the orchestrator, with its arguments, first messages included (never terminal content or tokens) |
 | `logs/service.log` | Mac only: errors the service printed, as launchd captured them |
-| `webview2/` | Windows only: the desktop window's browser profile (holds the session cookie) |
+| `webview2/` | Windows only: the desktop window's browser profile. Its history keeps the address the window signed in with, UI token included, so it is as private as `config.json`; the cookie itself lasts only while the window is open |
 | `desktop.json` | Windows only: the desktop window's size and position |
 
 ## If something leaks

@@ -71,6 +71,13 @@ describe('the asterism command', () => {
     } finally {
       fs.rmSync(other, { recursive: true, force: true });
     }
+    // Joining needs remote access. The message says where it is turned on: an installer run again
+    // keeps what config.json says, so "reinstall" (the advice until 0.9.0) would change nothing.
+    expect(await asterism(ctx.home, 'join', 'davinci')).toEqual({
+      code: 1,
+      stdout: '',
+      stderr: `asterism: this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(ctx.home, 'config.json')}. Set it to true there, then asterism stop and asterism start.\n`,
+    });
     // And for one that asks nothing of the service.
     expect(await asterism(ctx.home, 'frobnicate')).toEqual({ code: 1, stdout: '', stderr: 'asterism: unknown command "frobnicate" (try: asterism help)\n' });
   });

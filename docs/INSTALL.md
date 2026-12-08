@@ -331,10 +331,11 @@ server: the PC you work from refuses tagged callers.
   pastes images reads the clipboard of the machine *it* runs on, as over SSH (not
   verified yet with the agents' image paste).
 
-Shortcut keys handled by the app: Ctrl+Shift+N (new session), Ctrl+Shift+W (close
-pane), Ctrl+Shift+B (sessions panel), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+Shift+1…9,
-Alt+Shift+= / Alt+Shift+-, Alt+Arrow (only when there is a pane in that direction).
-Every other key reaches the CLI. In a browser tab, Ctrl+W/T/N belong to the browser,
+Shortcut keys handled by the app: Ctrl+Shift+N or Ctrl+Shift+T (new session),
+Ctrl+Shift+W (close pane), Ctrl+Shift+B (sessions panel), Ctrl+Tab / Ctrl+Shift+Tab,
+Ctrl+Shift+1…9, Alt+Shift+= / Alt+Shift+-, Alt+Arrow (only when there is a pane in that
+direction), Ctrl+Shift+C and Ctrl+Shift+V (copy and paste) and Ctrl+mouse wheel (font
+size). Every other key reaches the CLI. In a browser tab, Ctrl+W/T/N belong to the browser,
 so use the desktop app.
 
 ## The orchestrator
@@ -477,8 +478,10 @@ take the tools away from the agent as well: `claude mcp remove asterism`, or
 ## Update
 
 Build or download the new release and run its `install.ps1` again, from the extracted
-release folder (the installed copy refuses to update itself). Close the Asterism window
-first: the installer will not replace the app while it runs. It stops the
+release folder (the installed copy refuses to update itself), in a terminal that Asterism
+did not open: run from a session in Asterism, which the update stops, it refuses. It
+checks `config.json` and the port first, and stops nothing if one of them is wrong. Close
+the Asterism window first: the installer will not replace the app while it runs. It stops the
 running service first; sessions on that PC end and show as stopped. **Resume** continues
 each Claude Code or Codex conversation (sessions started before 0.7.0 open the agent's
 list instead). Settings, tokens and paired machines are kept. Updating from 0.8.0 or
@@ -515,6 +518,9 @@ Settings, tokens and machines are kept.
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Asterism\uninstall.ps1"
 # add -RemoveData to also delete settings, tokens, the machine list and logs
 ```
+
+Run it in a terminal that Asterism did not open: from a session of the service it removes,
+it refuses.
 
 On a Mac:
 
@@ -564,6 +570,7 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 |---|---|
 | Machine shows **Offline** | Is the remote PC on and signed in? `tailscale status` on both. Is the service running there (`asterism status`)? Does the firewall rule exist (`Get-NetFirewallRule -DisplayName 'Asterism*'`)? If the administrator prompt was declined during install, re-run `install.ps1 -Force` from the extracted release folder and approve it. That also removes *block* rules Windows adds when someone clicks Cancel on a firewall alert for "Node.js JavaScript Runtime"; those would otherwise override the allow rule |
 | Machine shows **Access denied** | The token changed (`asterism rotate-token`, reinstall with removed data): pair again, or paste the new token in the machine's details. The error also explains a Tailscale identity refusal. See `tailscale.identityCheck` in SECURITY.md |
+| `asterism join` or `asterism pair` says that remote access is turned off (`bindTailscale`) | The PC was installed with `-LocalOnly` (`--local-only` on a Mac or Linux), and installing again without it keeps that choice. Set `"bindTailscale": true` in `config.json` and restart the service (`asterism stop`, then `asterism start`). On Windows, `install.ps1 -LocalOnly:$false` does that and creates the firewall rule |
 | "Port 7420 is used by another program" | Set `"port"` in `%LOCALAPPDATA%\Asterism\config.json` (or `install.ps1 -Port 7431`; on a Mac or Linux, `install.sh --port 7431`) |
 | A file link says **Previews are not available right now** | Previews use the next port (7421) on this computer only, and another program has it. `daemon.log` says so; Asterism retries every 30 seconds. To move them, set `"previewPort"` in `config.json` and restart the service |
 | On a Mac, a file says **macOS did not let Asterism read this folder** | Documents, Desktop and Downloads need your permission: on the Mac, allow `node` in System Settings → Privacy & Security → Files and Folders (or Full Disk Access), then click Try again |

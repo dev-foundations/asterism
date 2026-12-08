@@ -201,8 +201,11 @@ async function main(): Promise<void> {
     case 'join': {
       const target = rest.find((a) => !a.startsWith('--'));
       if (!target) fail('which PC should manage this one? Example: asterism join davinci (its name in Tailscale)');
-      const { config } = local();
-      if (!config.bindTailscale) fail('this PC does not accept connections from other machines (bindTailscale is off); reinstall without -LocalOnly');
+      const { dir, config } = local();
+      if (!config.bindTailscale) {
+        // An installer run again without its local-only option keeps what config.json says, so "reinstall" would not help.
+        fail(`this PC does not accept connections from other machines: "bindTailscale" is false in ${path.join(dir, 'config.json')}. Set it to true there, then asterism stop and asterism start.`);
+      }
       await ensureRunning();
       const machine = await requestJoin(target, { port: config.port, token: config.hostToken });
       out(`Joined ${target}: this PC is listed there as "${machine.name}".`);
