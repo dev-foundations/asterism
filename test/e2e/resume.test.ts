@@ -1,26 +1,21 @@
 // Resume in the real UI (headless Edge, real daemon, the fake Claude Code): a stopped agent
 // session offers Resume (its own conversation) and New conversation; a stopped shell, Restart.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { TermClient, createSession, eventually, fakeAgentProfiles, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, fakeAgentHome, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { browserTestsCanRun, launchBrowser } from './browser.ts';
 
-const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
-const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some((p) => fs.existsSync(p));
 
 let ctx: TestDaemon;
 let browser: Browser;
 let page: Page;
 
-describe.skipIf(!webBuilt || !edge)('Resume in the UI (headless Edge)', () => {
+describe.skipIf(!browserTestsCanRun)('Resume in the UI (headless Edge)', () => {
   beforeAll(async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-resume-ui-'));
-    const agentHome = path.join(home, 'agent-home');
-    fs.mkdirSync(agentHome, { recursive: true });
-    ctx = await startTestDaemon({ home, agentHome, agents: fakeAgentProfiles(home, agentHome) });
-    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    ctx = await startTestDaemon(fakeAgentHome('asterism-resume-ui-'));
+    browser = await launchBrowser();
     page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
   });
 

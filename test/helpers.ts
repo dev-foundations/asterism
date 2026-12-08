@@ -11,7 +11,7 @@ import { startDaemon, type Daemon, type StartOptions } from '../src/daemon/daemo
 const { Terminal } = xtermHeadless;
 
 export const FIXTURE = path.resolve(import.meta.dirname, 'fixtures', 'tui.mjs');
-export const FAKE_AGENT = path.resolve(import.meta.dirname, 'fixtures', 'fake-agent.mjs');
+const FAKE_AGENT = path.resolve(import.meta.dirname, 'fixtures', 'fake-agent.mjs');
 
 const IS_WINDOWS = process.platform === 'win32';
 
@@ -19,7 +19,7 @@ const IS_WINDOWS = process.platform === 'win32';
  * The test shell (agent id `ps`): Windows PowerShell on Windows, /bin/sh with a known
  * prompt on macOS and Linux.
  */
-export const TEST_SHELL = IS_WINDOWS
+const TEST_SHELL = IS_WINDOWS
   ? { id: 'ps', name: 'Windows PowerShell', kind: 'shell' as const, command: 'powershell.exe', args: ['-NoLogo', '-NoProfile'] }
   : { id: 'ps', name: 'POSIX shell', kind: 'shell' as const, command: '/bin/sh', args: [], env: { PS1: 'POSIX-PROMPT$ ' } };
 export const SHELL_PROMPT = IS_WINDOWS ? /PS [A-Z]:\\.*>/ : /POSIX-PROMPT\$/;
@@ -103,7 +103,7 @@ export async function startTestDaemon(
  * that start the fake agent, and the config.json entries that put them in place of the real
  * Claude Code and Codex. The fake agents keep their records under `agentHome`.
  */
-export function fakeAgentProfiles(dir: string, agentHome: string): Record<string, unknown>[] {
+function fakeAgentProfiles(dir: string, agentHome: string): Record<string, unknown>[] {
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   return (['claude', 'codex'] as const).map((name) => {
@@ -112,6 +112,44 @@ export function fakeAgentProfiles(dir: string, agentHome: string): Record<string
     else fs.writeFileSync(command, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_AGENT}" "$@"\n`, { mode: 0o755 });
     return { id: name, name: name === 'claude' ? 'Claude Code' : 'Codex CLI', kind: 'agent', command, env: { FAKE_AGENT: name, FAKE_AGENT_HOME: agentHome } };
   });
+}
+
+/**
+ * A data folder of its own, with the stand-ins for Claude Code and Codex in it: what
+ * startTestDaemon takes as `home`, `agentHome` and `agents`.
+ */
+export function fakeAgentHome(prefix: string): { home: string; agentHome: string; agents: Record<string, unknown>[] } {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const agentHome = path.join(home, 'agent-home');
+  fs.mkdirSync(agentHome, { recursive: true });
+  return { home, agentHome, agents: fakeAgentProfiles(home, agentHome) };
+}
+
+/** The orchestrator's part of config.json, written as its user would by hand; `undefined` takes it out. */
+export function setOrchestrator(ctx: TestDaemon, block: unknown): void {
+  const file = path.join(ctx.home, 'config.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+  if (block === undefined) delete config.orchestrator;
+  else config.orchestrator = block;
+  fs.writeFileSync(file, JSON.stringify(config, null, 2));
+}
+
+/** What the service answers to a tool call of the orchestrator. */
+export interface ToolAnswer {
+  text?: string;
+  error?: string;
+  code?: string;
+}
+
+/** One tool call, as `asterism mcp` makes it. */
+export const callTool = (d: Daemon, name: string, args: Record<string, unknown> = {}) =>
+  http<ToolAnswer>(d, 'POST', `/api/orchestrator/tools/${name}`, { body: { arguments: args, client: 'vitest' } });
+
+/** A tool call that has to work: the text the agent would read. */
+export async function toolText(d: Daemon, name: string, args: Record<string, unknown> = {}): Promise<string> {
+  const res = await callTool(d, name, args);
+  if (res.status !== 200 || typeof res.body.text !== 'string') throw new Error(`${name}: ${res.status} ${JSON.stringify(res.body)}`);
+  return res.body.text;
 }
 
 export async function http<T = unknown>(
@@ -195,7 +233,6 @@ export class TermClient {
   readonly ws: WebSocket;
   readonly term: HeadlessTerminal;
   readonly messages: AttachServerMessage[] = [];
-  session?: SessionInfo;
   exit?: { exitCode?: number; reason?: string };
   closeCode?: number;
   private readonly ready: Promise<void>;
@@ -219,16 +256,10 @@ export class TermClient {
               this.term.reset();
               this.term.resize(msg.cols, msg.rows);
             });
-            if (msg.type === 'attached') {
-              this.session = msg.session;
-              resolve();
-            }
+            if (msg.type === 'attached') resolve();
             break;
           case 'resize':
             this.term.write('', () => this.term.resize(msg.cols, msg.rows));
-            break;
-          case 'session':
-            this.session = msg.session;
             break;
           case 'exit':
             this.exit = { exitCode: msg.exitCode, reason: msg.reason };

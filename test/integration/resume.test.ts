@@ -2,25 +2,17 @@
 // latest in this folder", or opens the agent's own list when Asterism does not know it. The fake
 // agent (test/fixtures/fake-agent.mjs) keeps its conversations the way the real CLIs do.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { CreateSessionRequest, HostInfo, HubState, SessionInfo } from '../../src/shared/protocol.ts';
 import type { Daemon } from '../../src/daemon/daemon.ts';
-import { TermClient, createSession, eventually, fakeAgentProfiles, getSession, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, fakeAgentHome, getSession, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 let ctx: TestDaemon;
 let agentHome: string;
 
-function newHome(): { home: string; agentHome: string; agents: Record<string, unknown>[] } {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-resume-'));
-  const agentHome = path.join(home, 'agent-home');
-  fs.mkdirSync(agentHome, { recursive: true });
-  return { home, agentHome, agents: fakeAgentProfiles(home, agentHome) };
-}
-
 beforeAll(async () => {
-  const h = newHome();
+  const h = fakeAgentHome('asterism-resume-');
   agentHome = h.agentHome;
   ctx = await startTestDaemon({ home: h.home, agentHome: h.agentHome, agents: h.agents });
 });
@@ -360,7 +352,7 @@ describe('resuming Codex', () => {
 
 describe('after the service restarts', () => {
   test('a session ended by the stop keeps its conversation; one from an older version opens the list', async () => {
-    const h = newHome();
+    const h = fakeAgentHome('asterism-resume-');
     let d = await startTestDaemon({ home: h.home, agentHome: h.agentHome, agents: h.agents });
     try {
       const cwd = path.join(d.workDir, 'project');

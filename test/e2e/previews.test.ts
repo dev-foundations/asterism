@@ -5,14 +5,13 @@
 // cookie came with those requests: it must never, while the page's own storage still works.
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser, type Frame, type Page } from 'playwright-core';
+import type { Browser, Frame, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { ApiObservation } from '../../src/daemon/daemon.ts';
 import type { HubState } from '../../src/shared/protocol.ts';
 import { eventually, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { browserTestsCanRun, launchBrowser } from './browser.ts';
 
-const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
-const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some((p) => fs.existsSync(p));
 
 let ctx: TestDaemon;
 let browser: Browser;
@@ -52,10 +51,10 @@ function probeScript(ui: string, machineId: string): string {
 })();`;
 }
 
-describe.skipIf(!webBuilt || !edge)('file previews in the UI (headless Edge)', () => {
+describe.skipIf(!browserTestsCanRun)('file previews in the UI (headless Edge)', () => {
   beforeAll(async () => {
     ctx = await startTestDaemon({ observeApi: (e) => api.push(e) });
-    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    browser = await launchBrowser();
     page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
   });
 

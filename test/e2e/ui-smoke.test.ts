@@ -7,13 +7,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodePairingCode, type HubEvent, type HubState, type MachineView, type SessionInfo } from '../../src/shared/protocol.ts';
 import { TermClient, createSession, eventually, http, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { browserTestsCanRun, launchBrowser } from './browser.ts';
 
-const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
-const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some((p) => fs.existsSync(p));
 
 let ctx: TestDaemon;
 /** A second machine, started by the last test. */
@@ -60,10 +59,10 @@ async function slowDrag(selector: string, dx: number, dy = 0): Promise<void> {
   await page.mouse.up();
 }
 
-describe.skipIf(!webBuilt || !edge)('UI smoke test (headless Edge)', () => {
+describe.skipIf(!browserTestsCanRun)('UI smoke test (headless Edge)', () => {
   beforeAll(async () => {
     ctx = await startTestDaemon();
-    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    browser = await launchBrowser();
     page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
     page.on('websocket', (ws) => {
       ws.on('framesent', (f) => {

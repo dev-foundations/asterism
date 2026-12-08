@@ -128,7 +128,10 @@ describe('records', () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '101.json'), JSON.stringify({ pid: 101, sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', cwd: 'D:\\p', startedAt: 5, name: 'x' }));
     fs.writeFileSync(path.join(dir, '102.json'), JSON.stringify({ pid: 102, sessionId: 'not-a-uuid' }));
-    fs.writeFileSync(path.join(dir, '103.abcdef.key'), 'secret');
+    // Two files that would read as records, under names that are not a process's: they are not read.
+    const elsewhere = (pid: number) => JSON.stringify({ pid, sessionId: `a1b2c3d4-0000-4000-8000-${String(pid).padStart(12, '0')}`, cwd: 'D:\\p', startedAt: 5 });
+    fs.writeFileSync(path.join(dir, '103.abcdef.key'), elsewhere(103));
+    fs.writeFileSync(path.join(dir, 'notes.json'), elsewhere(105));
     fs.writeFileSync(path.join(dir, '104.json'), '{broken');
     expect(readClaudeRecord(home, 101)).toEqual({ pid: 101, sessionId: 'a1b2c3d4-0000-4000-8000-000000000001', cwd: 'D:\\p', startedAt: 5 });
     expect(readClaudeRecord(home, 102)).toBeUndefined();

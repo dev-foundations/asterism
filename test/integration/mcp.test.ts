@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { INSTRUCTIONS, TOOLS } from '../../src/daemon/orchestratorTools.ts';
-import { TermClient, createSession, eventually, freePort, getSession, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, createSession, eventually, freePort, getSession, setOrchestrator, sleep, startTestDaemon, type TestDaemon } from '../helpers.ts';
 
 const MAIN = path.resolve(import.meta.dirname, '..', '..', 'src', 'daemon', 'main.ts');
 const IS_WINDOWS = process.platform === 'win32';
@@ -114,13 +114,6 @@ const meta = (version = '2026-07-28', extra: Json = {}): Json => ({
     ...extra,
   },
 });
-
-function setOrchestrator(ctx: TestDaemon, block: unknown): void {
-  const file = path.join(ctx.home, 'config.json');
-  const config = JSON.parse(fs.readFileSync(file, 'utf8')) as Json;
-  config.orchestrator = block;
-  fs.writeFileSync(file, JSON.stringify(config, null, 2));
-}
 
 function auditLines(ctx: TestDaemon): { tool: string; data: Json }[] {
   const file = path.join(ctx.home, 'logs', 'orchestrator.log');
@@ -231,6 +224,7 @@ describe('asterism mcp with the handshake (revisions up to 2025-11-25)', () => {
 
   test('a session is started, read, waited for, archived and deleted through the command', async () => {
     setOrchestrator(ctx, { level: 'manage', createOn: [machineId] });
+    const logged = auditLines(ctx).length;
     const c = client();
     await c.handshake('2025-11-25', 'vitest-client');
 
@@ -262,8 +256,9 @@ describe('asterism mcp with the handshake (revisions up to 2025-11-25)', () => {
     expect((await c.call('delete_session', { session: id })).text).toMatch(/is deleted from Asterism/);
     expect(ctx.daemon.sessions.find(id)).toBeUndefined();
 
-    // The log of the service says which client asked.
-    const mine = auditLines(ctx).filter((l) => l.data.client === 'vitest-client 1.0');
+    // The log of the service says which client asked: every call of this test, and nothing else since it began.
+    const mine = auditLines(ctx).slice(logged);
+    expect(mine.map((l) => l.data.client)).toEqual(mine.map(() => 'vitest-client 1.0'));
     expect(mine.map((l) => l.tool)).toEqual(['list_machines', 'create_session', 'wait_for_sessions', 'read_screen', 'list_sessions', 'archive_session', 'delete_session']);
     viewer.close();
     expect(await c.close()).toBe(0);

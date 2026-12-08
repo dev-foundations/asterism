@@ -2,21 +2,13 @@
 // window shows of it (its level, what is hidden from it, what it did), hiding a session and a
 // project from it, and show_session, which offers a session and never moves the keyboard.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { chromium, type Browser, type Page } from 'playwright-core';
+import type { Browser, Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { HubState, SessionInfo } from '../../src/shared/protocol.ts';
-import { TermClient, createSession, eventually, fakeAgentProfiles, http, startTestDaemon, type TestDaemon } from '../helpers.ts';
+import { TermClient, callTool, createSession, eventually, fakeAgentHome, http, setOrchestrator, startTestDaemon, toolText, type TestDaemon } from '../helpers.ts';
+import { browserTestsCanRun, launchBrowser } from './browser.ts';
 
-const webBuilt = fs.existsSync(path.resolve(import.meta.dirname, '../../dist/web/index.html'));
-const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].some((p) => fs.existsSync(p));
-
-interface ToolAnswer {
-  text?: string;
-  error?: string;
-  code?: string;
-}
 
 interface Listing {
   hidden_from_you?: string;
@@ -38,25 +30,15 @@ const settings = '[data-testid="orchestrator-settings"]';
 const treeRow = (id: string) => `${left} .tree-row[data-session="${id}"]`;
 
 /** One tool call, as `asterism mcp` makes it. */
-const tool = (name: string, args: Record<string, unknown> = {}) => http<ToolAnswer>(ctx.daemon, 'POST', `/api/orchestrator/tools/${name}`, { body: { arguments: args, client: 'vitest' } });
+const tool = (name: string, args: Record<string, unknown> = {}) => callTool(ctx.daemon, name, args);
 
-async function answer(name: string, args: Record<string, unknown> = {}): Promise<string> {
-  const res = await tool(name, args);
-  if (res.status !== 200 || typeof res.body.text !== 'string') throw new Error(`${name}: ${res.status} ${JSON.stringify(res.body)}`);
-  return res.body.text;
-}
+/** A call that has to work: the text the agent would read. */
+const answer = (name: string, args: Record<string, unknown> = {}) => toolText(ctx.daemon, name, args);
 
 const listed = async (args: Record<string, unknown> = {}) => JSON.parse(await answer('list_sessions', args)) as Listing;
 const sees = async (id: string) => (await listed()).sessions.some((s) => s.id === id);
 
 /** The orchestrator's block of config.json, edited as the user would: while the service runs. */
-function setOrchestrator(block: unknown): void {
-  const file = path.join(ctx.home, 'config.json');
-  const config = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
-  config.orchestrator = block;
-  fs.writeFileSync(file, JSON.stringify(config, null, 2));
-}
-
 const texts = async (selector: string) => (await page.locator(selector).allTextContents()).map((t) => t.trim());
 
 async function menuOf(id: string): Promise<string[]> {
@@ -71,14 +53,12 @@ function folder(name: string): string {
   return p;
 }
 
-describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)', () => {
+describe.skipIf(!browserTestsCanRun)('The orchestrator in the UI (headless Edge)', () => {
   beforeAll(async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-orch-ui-'));
-    const agentHome = path.join(home, 'agent-home');
-    fs.mkdirSync(agentHome, { recursive: true });
+    const fake = fakeAgentHome('asterism-orch-ui-');
     // The list of what is hidden, cut short as a disk that filled up leaves a file (see the second test).
-    fs.writeFileSync(path.join(home, 'orchestrator.json'), '{"hiddenSessions":["');
-    ctx = await startTestDaemon({ home, agentHome, agents: fakeAgentProfiles(home, agentHome) });
+    fs.writeFileSync(path.join(fake.home, 'orchestrator.json'), '{"hiddenSessions":["');
+    ctx = await startTestDaemon(fake);
     const state = await eventually(async () => {
       const s = (await http<HubState>(ctx.daemon, 'GET', '/api/state')).body;
       return s.machines.every((m) => m.status === 'online') ? s : undefined;
@@ -92,7 +72,7 @@ describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)'
     await a.waitFor('FIXTURE READY');
     await b.waitFor('FIXTURE READY');
 
-    browser = await chromium.launch({ channel: 'msedge', headless: true });
+    browser = await launchBrowser();
     page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(ctx.daemon.loginUrl('/'));
@@ -118,7 +98,7 @@ describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)'
 
   test('while orchestrator.json cannot be read it stays off whatever the level, and Settings says why', async () => {
     const file = path.join(ctx.home, 'orchestrator.json');
-    setOrchestrator({ level: 'read' });
+    setOrchestrator(ctx, { level: 'read' });
     expect((await tool('list_sessions')).body.code).toBe('orchestrator-unreadable');
     expect((await page.textContent('[data-testid="orchestrator-level"]'))?.trim()).toBe('Off');
     expect(await page.textContent('[data-testid="orchestrator-problem"]')).toContain(`${file} cannot be used (it is not valid JSON)`);
@@ -128,14 +108,14 @@ describe.skipIf(!webBuilt || !edge)('The orchestrator in the UI (headless Edge)'
     expect((await tool('list_sessions')).status).toBe(200);
     await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Read only', { timeout: 15_000 });
     expect(await page.locator('[data-testid="orchestrator-problem"]').count()).toBe(0);
-    setOrchestrator({ level: 'off' });
+    setOrchestrator(ctx, { level: 'off' });
     await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Off', { timeout: 15_000 });
   });
 
   test('turned on in config.json, the open window shows the new level without a reload', async () => {
-    setOrchestrator({ level: 'read' });
+    setOrchestrator(ctx, { level: 'read' });
     await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Read only', { timeout: 15_000 });
-    setOrchestrator({ level: 'manage', createOn: [localName.toUpperCase()] });
+    setOrchestrator(ctx, { level: 'manage', createOn: [localName.toUpperCase()] });
     await page.waitForSelector('[data-testid="orchestrator-level"] >> text=Read and manage', { timeout: 15_000 });
     // The machine is named as the Machines page names it, whatever its case in the file.
     expect(await page.textContent(`${settings} .setting-row:has-text("Where it may start sessions")`)).toContain(`${localName}. Only agents`);

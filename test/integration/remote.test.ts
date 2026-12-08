@@ -358,6 +358,19 @@ describe('local UI security', () => {
     expect(await rawUpgrade(hub.daemon.port, '//')).toBe('400');
     expect(await rawUpgrade(hub.daemon.port, '/host/v1/sessions/%E0%A4%A/attach', hub.daemon.config.hostToken)).toBe('400');
     expect((await http(hub.daemon, 'GET', '/api/state')).status).toBe(200);
+    // The same at the door other machines use, for a caller it lets in...
+    const open = await startTestDaemon({ remoteListener: true, testIdentity: () => ({ ok: true }) });
+    try {
+      const door = open.daemon.remoteListenerPort!;
+      expect(await rawUpgrade(door, '//')).toBe('400');
+      expect(await rawUpgrade(door, '/host/v1/sessions/%E0%A4%A/attach', open.daemon.config.hostToken)).toBe('400');
+      const after = await fetch(`http://127.0.0.1:${door}/host/v1/info`, { headers: { authorization: `Bearer ${open.daemon.config.hostToken}` } });
+      expect(after.status).toBe(200);
+    } finally {
+      await open.cleanup();
+    }
+    // ...and one it does not let in is refused before the request is looked at.
+    expect(await rawUpgrade(remote.daemon.remoteListenerPort!, '//', remote.daemon.config.hostToken)).toBe('403');
   });
 
   test('the hub API requires the UI token', async () => {
