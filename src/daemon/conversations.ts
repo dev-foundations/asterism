@@ -65,6 +65,16 @@ export function recipeFor(command: string, setting: unknown): ResumeRecipe | und
   return undefined;
 }
 
+/**
+ * Claude Code and Codex take a first message as their last argument (`claude "fix the tests"`).
+ * What another program would do with one more argument (open a file, run a command of its
+ * own) Asterism does not know, so only these two are ever given one. A command is one of them
+ * by its name, or because its config names that recipe.
+ */
+export function takesFirstMessage(command: string, setting: unknown): boolean {
+  return setting === 'claude' || setting === 'codex' || recipeFor(command, undefined) !== undefined;
+}
+
 export type LaunchForm = 'pin' | 'exact' | 'list';
 
 /** The recipe's arguments for one launch, `{id}` filled in. */

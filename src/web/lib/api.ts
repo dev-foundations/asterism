@@ -2,10 +2,12 @@ import type {
   AddMachineRequest,
   CreateSessionRequest,
   FsListResponse,
+  HideRequest,
   HubEvent,
   HubState,
   LocalMachineDetails,
   MachineView,
+  OrchestratorView,
   PreviewInfo,
   RestartSessionRequest,
   SessionInfo,
@@ -77,6 +79,8 @@ export const api = {
   rotateToken: () => request<LocalMachineDetails>('POST', '/api/local/rotate-token'),
   peers: () => request<TailnetPeer[]>('GET', '/api/tailscale/peers'),
   getWorkspace: () => request<unknown>('GET', '/api/workspace'),
+  /** A session or a whole project is kept out of the orchestrator's sight, or shown to it again. */
+  hideFromOrchestrator: (req: HideRequest) => request<OrchestratorView>('PUT', '/api/orchestrator/hidden', req),
 };
 
 export function wsUrl(path: string): string {

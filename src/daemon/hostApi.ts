@@ -22,6 +22,7 @@ import {
   type ResolveFileRequest,
   type RestartSessionRequest,
   type SessionInfo,
+  type SessionScreen,
   type UpdateSessionRequest,
 } from '../shared/protocol.ts';
 import type { AgentRegistry } from './agents.ts';
@@ -31,6 +32,7 @@ import { resolveFile, serveFile } from './files.ts';
 import { linuxOsName } from './linux.ts';
 import { HttpError, Router, readJsonBody, rejectUpgrade } from './http.ts';
 import type { Logger } from './logger.ts';
+import { screenLines, tailText } from './screen.ts';
 import type { Session, SessionClient } from './session.ts';
 import type { SessionManager } from './sessionManager.ts';
 import { cachedTailscaleSelf, tailscaleStatus } from './tailscale.ts';
@@ -43,11 +45,13 @@ export interface HostApiDeps {
   log: Logger;
   appVersion: string;
   startedAt: number;
+  /** Tests only: the features this host says it has, as an older version would. */
+  features?: HostFeature[];
 }
 
 const MAX_INPUT_CHARS = 1024 * 1024;
 const HEARTBEAT_MS = 20_000;
-const FEATURES: HostFeature[] = ['archive', 'files', 'resume'];
+const FEATURES: HostFeature[] = ['archive', 'files', 'resume', 'screen', 'prompt'];
 
 /** The Windows build (10.0.<build>); 0 elsewhere, where the third number is a kernel patch level. */
 export function windowsBuild(platform: NodeJS.Platform = process.platform, release = os.release()): number {
@@ -118,7 +122,7 @@ export function createHostApi(deps: HostApiDeps) {
       agents,
       tailscale: cachedTailscaleSelf(),
       startedAt: deps.startedAt,
-      features: FEATURES,
+      features: deps.features ?? FEATURES,
     };
   }
 
@@ -163,6 +167,11 @@ export function createHostApi(deps: HostApiDeps) {
       const body = sessions.get(params.id!).transcript();
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end(body);
+    })
+    // The last lines only (the transcript has no limit): what a hub's orchestrator reads.
+    .add('GET', '/host/v1/sessions/:id/screen', async ({ params, url }): Promise<SessionScreen> => {
+      const { text, alternate } = await sessions.get(params.id!).screenText();
+      return { ...tailText(text, screenLines(url.searchParams.get('lines'))), alternate };
     })
     .add('GET', '/host/v1/fs', ({ url }) => listDirectory(url.searchParams.get('path')))
     // Previews: which file a terminal link means, then that file and its folder, read-only.

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isWorking, type CreateSessionRequest, type ResumeMode, type SessionInfo, type UpdateSessionRequest } from '../shared/protocol.ts';
+import { isWorking, normalizePrompt, promptProblem, type CreateSessionRequest, type ResumeMode, type SessionInfo, type UpdateSessionRequest } from '../shared/protocol.ts';
 import type { AgentProfile, AgentRegistry } from './agents.ts';
 import { SavedList } from './savedList.ts';
 import {
@@ -134,6 +134,21 @@ function cleanText(value: unknown, max: number): string | undefined {
   return t ? t.slice(0, max) : undefined;
 }
 
+/** The first message of a new session, checked: for agents only, and readable only as a message. */
+function firstPrompt(value: unknown, profile: AgentProfile): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new HttpError(400, 'The first prompt must be text', 'bad-prompt');
+  const prompt = normalizePrompt(value);
+  if (!prompt) return undefined;
+  // A shell would run it as a command.
+  if (profile.kind !== 'agent') throw new HttpError(400, `${profile.name} is a shell: only an agent takes a first prompt`, 'bad-prompt');
+  // Another program may take one more argument for a file to open or a command of its own.
+  if (!profile.prompt) throw new HttpError(400, `Asterism does not know how ${profile.name} takes a first prompt: only Claude Code and Codex are given one`, 'bad-prompt');
+  const problem = promptProblem(prompt);
+  if (problem) throw new HttpError(400, problem, 'bad-prompt');
+  return prompt;
+}
+
 /**
  * Owns every session on this machine. Sessions live as long as this daemon process,
  * independent of any client: closing the UI or losing the network never stops them.
@@ -222,10 +237,15 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
     }
     if (!isDir) throw new HttpError(400, `Working directory does not exist: ${cwd}`, 'bad-cwd');
     const args = Array.isArray(req.args) ? req.args.filter((a) => typeof a === 'string').slice(0, 64) : [];
+    const prompt = firstPrompt(req.prompt, profile);
 
     const env = { ...(await this.opts.env.get()), ...(profile.env ?? {}) };
     const plan = this.plan(profile, args, 'restart');
-    const launch = this.opts.agents.launchFor(profile, plan.args, env, plan.conversation);
+    // The first message is not one of the session's arguments: it is given to this launch only,
+    // so that a later Resume or Restart does not send it again. With it the conversation has
+    // something to continue from the start.
+    if (prompt !== undefined && plan.state) plan.state.mayHaveContent = true;
+    const launch = this.opts.agents.launchFor(profile, plan.args, env, plan.conversation, prompt);
     const folder = path.basename(path.resolve(cwd)) || cwd;
     const meta: SessionMeta = {
       id: randomBytes(6).toString('base64url'),
@@ -239,6 +259,7 @@ export class SessionManager extends EventEmitter<ManagerEvents> {
       persistent: req.persistent !== false,
       createdAt: Date.now(),
       conversation: plan.state,
+      ...(prompt === undefined ? {} : { prompt }),
     };
     const size = clampSize({ cols: Number(req.cols) || 120, rows: Number(req.rows) || 32 });
     const session = new Session(meta, size, this.sessionOptions());

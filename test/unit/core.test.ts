@@ -1,9 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { decodePairingCode, encodePairingCode } from '../../src/shared/protocol.ts';
-import { buildLaunch, quoteWindowsArg, resolveExecutable } from '../../src/daemon/agents.ts';
+import { buildLaunch, quoteBatchArg, resolveExecutable } from '../../src/daemon/agents.ts';
 import { loadConfig } from '../../src/daemon/config.ts';
 import { composeEnv, isScrubbed } from '../../src/daemon/env.ts';
 import { safeEqual } from '../../src/daemon/http.ts';
@@ -142,17 +143,66 @@ describe('command resolution', () => {
   test('batch shims run through cmd.exe; executables run directly', () => {
     const shim = buildLaunch('C:\\npm\\claude.cmd', ['--model', 'a b'], { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }, 'win32');
     expect(shim.file).toBe('C:\\Windows\\System32\\cmd.exe');
-    expect(shim.args).toBe('/d /s /c "C:\\npm\\claude.cmd --model "a b""');
+    expect(shim.args).toBe('/d /e:ON /v:OFF /s /c "C:\\npm\\claude.cmd --model "a b""');
     const exe = buildLaunch('C:\\bin\\codex.exe', ['--x'], {}, 'win32');
     expect(exe).toEqual({ file: 'C:\\bin\\codex.exe', args: ['--x'], resolvedPath: 'C:\\bin\\codex.exe' });
   });
 
-  test('Windows argument quoting follows the MSVC rules', () => {
-    expect(quoteWindowsArg('plain')).toBe('plain');
-    expect(quoteWindowsArg('two words')).toBe('"two words"');
-    expect(quoteWindowsArg('say "hi"')).toBe('"say \\"hi\\""');
-    expect(quoteWindowsArg('C:\\path with space\\')).toBe('"C:\\path with space\\\\"');
-    expect(quoteWindowsArg('')).toBe('""');
+  test('an argument for a batch file is quoted for cmd.exe, which reads it first', () => {
+    expect(quoteBatchArg('plain')).toBe('plain');
+    expect(quoteBatchArg('--model=x')).toBe('"--model=x"');
+    expect(quoteBatchArg('two words')).toBe('"two words"');
+    expect(quoteBatchArg('')).toBe('""');
+    // A quote is doubled, never \": cmd.exe would take the quoted text for finished there.
+    expect(quoteBatchArg('say "hi" & more')).toBe('"say ""hi"" & more"');
+    expect(quoteBatchArg('C:\\path with space\\')).toBe('"C:\\path with space\\\\"');
+    expect(quoteBatchArg('100% of %PATH%')).toBe('"100%%cd:~,% of %%cd:~,%PATH%%cd:~,%"');
+  });
+
+  test('what cmd.exe would cut or cannot take is refused, not passed on damaged', () => {
+    const env = { ComSpec: 'C:\\Windows\\System32\\cmd.exe' };
+    expect(() => buildLaunch('C:\\npm\\claude.cmd', ['line one\nline two'], env, 'win32')).toThrow(/line break/);
+    expect(() => buildLaunch('C:\\npm\\claude.cmd', ['x'.repeat(8200)], env, 'win32')).toThrow(/too long/);
+    // An executable takes both: no cmd.exe reads its command line.
+    expect(buildLaunch('C:\\bin\\claude.exe', ['line one\nline two', 'x'.repeat(8200)], env, 'win32').args).toHaveLength(2);
+  });
+
+  // The real cmd.exe and two batch files: a one-line one, and one laid out as npm writes them.
+  test.runIf(process.platform === 'win32')('every argument reaches the program behind a batch file as it was written, and none runs as a command', () => {
+    const echo = path.join(dir, 'echo.mjs');
+    fs.writeFileSync(echo, "process.stdout.write('ARGS ' + JSON.stringify(process.argv.slice(2)) + '\\n');\n");
+    const oneLine = path.join(dir, 'one line.cmd');
+    fs.writeFileSync(oneLine, `@"${process.execPath}" "${echo}" %*\r\n`);
+    const likeNpm = path.join(dir, 'like-npm.cmd');
+    fs.writeFileSync(
+      likeNpm,
+      ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL', 'CALL :find_dp0', `SET "_prog=${process.execPath}"`, `endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "${echo}" %*`, ''].join('\r\n'),
+    );
+    const planted = path.join(dir, 'planted.txt');
+    const plant = `echo x> "${planted}"`;
+    const cases: string[][] = [
+      ['plain words here'],
+      ['--model', 'a b', ''],
+      ['say "hi" to them'],
+      [`a" & ${plant} & "b`],
+      [`a" & ${plant} & rem `],
+      [`a ^" & ${plant} & ^" b`],
+      [`a" | ${plant}`, `b" && ${plant}`],
+      ['percent %PATH% and %COMSPEC% here', '100% done, 50% left', '%', '%%', '%cd% %~dp0 %1 %*'],
+      ['caret ^ amp & pipe | lt < gt > paren ( ) ; , = here'],
+      ['bang ! and !PATH! here'],
+      ['trailing backslash \\', 'quote after backslash \\" end', 'two \\\\" end'],
+      ["single 'quotes' and `backticks`", 'unicode ñ é 日本 – — here', 'tab\there'],
+      ['"', '"" two', 'ends with quote"', '"starts with quote'],
+    ];
+    for (const shim of [oneLine, likeNpm]) {
+      for (const args of cases) {
+        const launch = buildLaunch(shim, args, { ComSpec: process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe' }, 'win32');
+        const output = spawnSync(launch.file, [launch.args as string], { windowsVerbatimArguments: true, encoding: 'utf8', cwd: dir }).stdout;
+        expect(JSON.parse(/ARGS (.*)/.exec(output)![1]!), `${path.basename(shim)} ${JSON.stringify(args)}`).toEqual(args);
+        expect(fs.existsSync(planted), `a command ran: ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
   });
 });
 

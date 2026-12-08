@@ -83,7 +83,7 @@ uninstalling it leaves the other accounts' Asterism alone.
 
 1. Copy the zip to the remote PC. Taildrop is convenient:
    ```powershell
-   tailscale file cp .\release\Asterism-0.8.1-win-x64.zip <remote-pc>:
+   tailscale file cp .\release\Asterism-0.9.0-win-x64.zip <remote-pc>:
    # on the remote PC:
    tailscale file get $HOME\Downloads
    ```
@@ -125,9 +125,9 @@ app running and signed in with the same account as the PC you work from:
    on the [releases page](https://github.com/dev-foundations/asterism/releases)):
    ```bash
    cd ~/Downloads
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.1/Asterism-0.8.1-macos-arm64.tar.gz
-   tar -xzf Asterism-0.8.1-macos-arm64.tar.gz
-   bash Asterism-0.8.1-macos-arm64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.9.0/Asterism-0.9.0-macos-arm64.tar.gz
+   tar -xzf Asterism-0.9.0-macos-arm64.tar.gz
+   bash Asterism-0.9.0-macos-arm64/install.sh
    ```
    No administrator password is needed. A copy downloaded with a browser works too:
    the installer removes the quarantine mark from what it installs. At the end it prints
@@ -191,9 +191,9 @@ distributions install the same way. Alpine (musl) is not supported.
    do it later from a session in Asterism: the sign-in link opens on the PC you work from.
 4. Download and install the release (`linux-arm64` on Arm servers):
    ```bash
-   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.8.1/Asterism-0.8.1-linux-x64.tar.gz
-   tar -xzf Asterism-0.8.1-linux-x64.tar.gz
-   bash Asterism-0.8.1-linux-x64/install.sh
+   curl -fLO https://github.com/dev-foundations/asterism/releases/download/v0.9.0/Asterism-0.9.0-linux-x64.tar.gz
+   tar -xzf Asterism-0.9.0-linux-x64.tar.gz
+   bash Asterism-0.9.0-linux-x64/install.sh
    ```
    Without `sudo`: the installer refuses it. At the end it prints the name to use on the PC
    you work from.
@@ -317,6 +317,9 @@ server: the PC you work from refuses tagged callers.
   The pane's buttons reload it, open it in your browser (the same page, as on the
   machine), copy the path, maximise or close it. Each session has one preview pane: its
   next file replaces the last one. The machine must run Asterism 0.7.0 or later.
+- **Ask an agent about your sessions**: one of your agents can tell you how the others
+  are doing, and tidy them up if you allow it. It is off until you turn it on: see *The
+  orchestrator* below.
 - **Theme**: Settings → Theme: System (follows the computer's light or dark mode), Light
   or Dark. The desktop window's title bar follows it.
 - **Copy and paste**: select and press Ctrl+C (or right-click) to copy; Ctrl+V or
@@ -329,6 +332,141 @@ pane), Ctrl+Shift+B (sessions panel), Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+Shift+1…
 Alt+Shift+= / Alt+Shift+-, Alt+Arrow (only when there is a pane in that direction).
 Every other key reaches the CLI. In a browser tab, Ctrl+W/T/N belong to the browser,
 so use the desktop app.
+
+## The orchestrator
+
+Instead of looking at each session yourself, ask one of your agents about the others:
+*how are my sessions doing?*, *which ones need me, and what do they ask?*, *archive the
+ones that have finished*, *tell me when the build is done*, *start one session for each
+of these tasks*. That agent gets a fixed set of tools from Asterism, through a small
+program it starts itself, `asterism mcp` (an MCP server).
+
+It is off until you turn it on. Read SECURITY.md, *The orchestrator*, first: while it is
+on, what your sessions show goes to that agent's AI provider, and at the `manage` level
+the agent can start, stop and archive sessions.
+
+**1. Turn it on**, on the PC you work from. In its `config.json`
+(`%LOCALAPPDATA%\Asterism\` on Windows, `~/Library/Application Support/Asterism/` on a
+Mac, `~/.local/share/asterism/` on Linux) add one of these:
+
+```json
+"orchestrator": { "level": "read" }
+```
+
+```json
+"orchestrator": { "level": "manage", "createOn": ["davinci", "build-server"] }
+```
+
+- `read`: it lists your machines and sessions, reads what a session shows, waits for a
+  session to change, and points you to one.
+- `manage`: it also starts, renames, moves to a project, stops, archives, restores,
+  resumes and deletes sessions. `createOn` lists the machines where it may start them, by
+  the name the Machines page shows; without it, it starts none.
+
+Do not restart the service for this (that would end this PC's sessions): the file is read
+at every call, and **Settings → Orchestrator** shows the new level within seconds. Keep
+the file valid JSON; while it is not, the orchestrator is off.
+
+**2. Hide what it must not see**, before any agent has the tools: **Hide from the
+orchestrator** in a session's menu, or the eye next to a project on the Projects page.
+**Settings → Orchestrator** lists what is hidden.
+
+**3. Give an agent the tools**, on the PC you work from (`asterism mcp` talks to the
+Asterism of the computer it runs on, and sees the machines that one manages).
+
+Claude Code, for every folder (`--scope user`):
+
+```powershell
+claude mcp add --scope user asterism -- asterism.cmd mcp     # Windows
+claude mcp add --scope user asterism -- asterism mcp         # macOS, Linux
+```
+
+or, for one project, in its `.mcp.json`:
+
+```json
+{ "mcpServers": { "asterism": { "command": "asterism.cmd", "args": ["mcp"] } } }
+```
+
+Codex:
+
+```powershell
+codex mcp add asterism -- asterism.cmd mcp                   # Windows
+codex mcp add asterism -- asterism mcp                       # macOS, Linux
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.asterism]
+command = "asterism.cmd"                  # "asterism" on macOS and Linux
+args = ["mcp"]
+default_tools_approval_mode = "writes"    # ask before the tools that are not read-only
+```
+
+On Windows, write `asterism.cmd` and not `asterism`: the install folder also holds the
+desktop window, `Asterism.exe`, and Windows starts that one for the bare name. If an agent
+cannot start it that way, give it `cmd` as the command with the arguments
+`/c asterism.cmd mcp`, or the full path, `%LOCALAPPDATA%\Programs\Asterism\asterism.cmd`.
+`claude mcp list` says whether it connects. Any other MCP client that starts a program
+and talks to it over standard input and output works the same way. (Checked with Claude
+Code 2.1 on Windows. Codex 0.174 accepts the command and the settings above; a Codex
+session that uses the tools has not been tried yet.)
+
+**4. Let your agent keep asking before it changes something.** Reading and changing are
+separate tools for that reason. In Claude Code, allow the ones that only read, in
+`~/.claude/settings.json`, and it will ask before each of the others:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "mcp__asterism__list_machines",
+      "mcp__asterism__list_sessions",
+      "mcp__asterism__read_screen",
+      "mcp__asterism__wait_for_sessions"
+    ]
+  }
+}
+```
+
+Do not allow `mcp__asterism` as a whole, or `mcp__asterism__*`: that covers
+`create_session`, `stop_session`, `archive_session` and `delete_session` too. In Codex,
+`default_tools_approval_mode = "writes"` (above) does the same. An agent that runs with
+its permission prompts turned off asks nothing, whatever you allow here: while you use
+such an agent as orchestrator, keep the level at `read`.
+
+**What to ask, and what to expect**
+
+- *How are my sessions doing? Which ones need me?* It lists them and reads their screens.
+  When one waits for you, it says what it asks; *show me that one* puts a notice with
+  **Open** in your window. It cannot answer for you: it never types into a session.
+- *Archive the ones that have finished* (`manage`). Asterism has no "finished" state: the
+  agent judges from what a screen says, tells you what it went by, and can be wrong.
+  Nothing is lost: **Restore** on the Archive page brings a session back, and it deletes
+  only when you ask for that, and only what is already archived. A session that is
+  working is never stopped or archived by it.
+- *Tell me when the build session is done.* It waits, 45 seconds at a time unless it asks
+  for more (5 minutes at most), and looks again. Codex ends a tool call after 60 seconds;
+  for longer waits raise `tool_timeout_sec` under `[mcp_servers.asterism]`. Claude Code
+  waits far longer by default (`MCP_TOOL_TIMEOUT`).
+- *Start a Claude Code session for each of these tasks in D:\work\site on davinci*
+  (`manage`, and the machine in `createOn`). Each one starts with its task as its first
+  message. Only Claude Code and Codex take a first message, and the machine must run
+  Asterism 0.9.0 or later. In a folder it has not worked in before, an agent may first ask
+  you whether to trust it.
+- *Resume everything that was running*, after an update or a reboot (`manage`). It goes by
+  the stopped sessions that say they ended because the Asterism service stopped, and by
+  how long ago: one you left stopped after an earlier update says the same, with an older
+  time. Each agent continues its own conversation where Asterism knows it; where it opens
+  the agent's list instead, you choose there.
+
+A session it started, stopped or archived carries a small robot mark in the lists.
+**Settings → Orchestrator** shows the level, where it may start sessions and what is
+hidden; every call, with its arguments, is in `logs\orchestrator.log` in the data folder.
+
+**To turn it off**, set `"level": "off"` or delete the block: the next call is refused. To
+take the tools away from the agent as well: `claude mcp remove asterism`, or
+`codex mcp remove asterism`.
 
 ## Update
 
@@ -397,6 +535,7 @@ asterism rotate-token   invalidate the pairing code (managing PCs must pair agai
 asterism start | stop   start the service / stop it (ends this PC's sessions)
 asterism join <pc>      let the PC you work from (its Tailscale name) manage this one
 asterism serve          run the service in the foreground (what the sign-in task or service runs)
+asterism mcp            the orchestrator's tools for an agent: an agent runs it, not you (see The orchestrator)
 asterism version        print the installed version
 asterism help           list these commands
 ```
@@ -431,6 +570,9 @@ server without a desktop, `asterism open` says to use the PC you work from inste
 | On Linux, the service stays stopped and `journalctl --user -u asterism` ends with **Start request repeated too quickly** | It failed to start 5 times in a minute, so systemd stopped trying; the lines before, and `daemon.log`, say why (often a hand edit that broke `config.json`, or another program on the port). Fix that, then `asterism start`, which clears the failed state first. `systemctl --user start asterism` alone is refused for the rest of that minute: run `systemctl --user reset-failed asterism` before it |
 | On Linux, `systemctl --user` says **Failed to connect to bus** | The shell came from `su` or `sudo -u`, which start no user session. Log in over SSH as that user instead. The `asterism` command finds the service by itself while the service runs |
 | On Linux, an agent shows **Not installed** | Asterism reads the PATH from your login shell, as a new SSH login does (`~/.profile`, `~/.bashrc`). Check `command -v claude` in a *new* SSH session. If your shell's start-up files fail or take more than 10 seconds, `daemon.log` says so and Asterism uses the usual folders instead (`~/.local/bin`, `/usr/local/bin`) |
+| On Windows, an agent says the `asterism` tools **failed to connect** | It was given `asterism` as the command, which starts the desktop window. Register `asterism.cmd` instead (*The orchestrator*, step 3) |
+| An agent's Asterism tool answers **The orchestrator is turned off on this computer** | Add the `orchestrator` block to `config.json` on the PC you work from (*The orchestrator*, step 1). No restart is needed. If it is there, check that the file is valid JSON and that the level is `read` or `manage` |
+| An agent's Asterism tool answers **Asterism is not running on this computer** | The agent runs on a computer, or under an account, whose Asterism service is stopped: `asterism start` there. The tools belong on the PC you work from |
 | Logs | `%LOCALAPPDATA%\Asterism\logs\daemon.log` (on a Mac, `~/Library/Application Support/Asterism/logs/daemon.log`; on Linux, `~/.local/share/asterism/logs/daemon.log`, and crashes in `journalctl --user -u asterism`). Never contains terminal content or tokens |
 
 ## Adding other CLI agents
@@ -461,3 +603,12 @@ arguments with `{id}` where the conversation id goes:
 `pin` starts a conversation with an id Asterism chooses (without it, such an agent's Resume
 opens its list), `exact` continues one, `list` opens its own list; `"at": "start"` puts
 them before the other arguments, as a subcommand.
+
+A **first message** from the orchestrator (*The orchestrator*, above) is given only to
+Claude Code and Codex, as the last argument of the launch: an entry whose command is
+named `claude` or `codex` (in any folder, with or without `.cmd` or `.exe`), one that
+replaces the built-in `claude` or `codex` id (a wrapper script, for example, which then
+has to pass that argument on), or one with `"resume": "claude"` or `"codex"`. No other
+entry is ever given one, and no shell. The orchestrator starts a
+session with a profile's own arguments and cannot add any: an entry whose arguments turn
+the agent's permission prompts off lets a first message act without asking (SECURITY.md).

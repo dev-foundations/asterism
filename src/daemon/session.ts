@@ -75,6 +75,8 @@ export interface SessionMeta {
   archivedAt?: number;
   /** The agent's conversation in this session (agents with a resume recipe; persisted). */
   conversation?: ConversationState;
+  /** The first message it was created with: passed at that launch only, kept to show what it was asked. */
+  prompt?: string;
 }
 
 export interface ConversationState {
@@ -337,6 +339,8 @@ export class Session extends EventEmitter<SessionEvents> {
       archivedAt: this.meta.archivedAt,
       resume: this.resumeMode?.(),
       resumeFailedAt: this.resumeFailedAt,
+      // sessions.json can be edited by hand: only text is passed on.
+      prompt: typeof this.meta.prompt === 'string' ? this.meta.prompt : undefined,
     };
   }
 
@@ -549,17 +553,34 @@ export class Session extends EventEmitter<SessionEvents> {
    * program draws on the alternate screen (Claude Code and Codex do).
    */
   transcript(): string {
-    const dump = (buf: HeadlessTerminal['buffer']['normal']) => {
-      const lines: string[] = [];
-      for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
-      while (lines.length && lines[lines.length - 1] === '') lines.pop();
-      return lines.join('\r\n');
-    };
-    let text = dump(this.term.buffer.normal);
+    let text = this.dump(this.term.buffer.normal);
     if (this.term.buffer.active.type === 'alternate') {
-      text += `${text ? '\r\n\r\n' : ''}──── full-screen view at ${new Date().toLocaleString()} ────\r\n${dump(this.term.buffer.alternate)}`;
+      text += `${text ? '\r\n\r\n' : ''}──── full-screen view at ${new Date().toLocaleString()} ────\r\n${this.dump(this.term.buffer.alternate)}`;
     }
     return text + '\r\n';
+  }
+
+  private dump(buf: HeadlessTerminal['buffer']['normal']): string {
+    const lines: string[] = [];
+    for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? '');
+    while (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.join('\r\n');
+  }
+
+  /**
+   * What the session shows right now, as plain text, for a reader that wants its last lines:
+   * the scrollback and the screen, or only the full-screen view while the program draws on the
+   * alternate screen (that view is all there is then). Output still being parsed is waited for.
+   */
+  screenText(): Promise<{ text: string; alternate: boolean }> {
+    if (this.disposed) return Promise.resolve({ text: '', alternate: false });
+    return new Promise((resolve) => {
+      this.term.write('', () => {
+        if (this.disposed) return resolve({ text: '', alternate: false });
+        const alternate = this.term.buffer.active.type === 'alternate';
+        resolve({ text: this.dump(alternate ? this.term.buffer.alternate : this.term.buffer.normal), alternate });
+      });
+    });
   }
 
   // ------------------------------------------------------------------ clients

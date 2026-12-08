@@ -1,9 +1,7 @@
-import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
+import { folderName, sessionTone as toneOf, type MachineView, type SessionInfo, type SessionTone } from '../../shared/protocol.ts';
 
-export function folderName(p: string): string {
-  const parts = p.split(/[\\/]+/).filter(Boolean);
-  return parts[parts.length - 1] ?? p;
-}
+export { folderName };
+export type { SessionTone };
 
 /**
  * "C:\Users\me\…\work\WinStudio", "/Users/…/work/site": keep the drive (or the first
@@ -48,15 +46,12 @@ export function timeAgo(ts?: number): string {
   return `${Math.round(h / 24)} d ago`;
 }
 
-export type SessionTone = 'attention' | 'busy' | 'idle' | 'exited' | 'starting' | 'offline';
-
-/** One status for lists: attention beats activity; an offline machine hides the rest. */
+/**
+ * One status for lists: attention beats activity; an offline machine hides the rest. The same
+ * rule names a session's state for the orchestrator.
+ */
 export function sessionTone(s: SessionInfo, machine?: MachineView): SessionTone {
-  if (machine && machine.status !== 'online') return 'offline';
-  if (s.status === 'exited') return 'exited';
-  if (s.status === 'starting') return 'starting';
-  if (s.attention) return 'attention';
-  return s.activity === 'busy' ? 'busy' : 'idle';
+  return toneOf(s, !machine || machine.status === 'online');
 }
 
 export const TONE_LABEL: Record<SessionTone, string> = {

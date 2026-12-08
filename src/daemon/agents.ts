@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentInfo, AgentKind } from '../shared/protocol.ts';
 import type { CustomAgentConfig } from './config.ts';
-import { placeArgs, recipeFor, type ResumeRecipe } from './conversations.ts';
+import { placeArgs, recipeFor, takesFirstMessage, type ResumeRecipe } from './conversations.ts';
 import { loginShell, type Env } from './env.ts';
 import { HttpError } from './http.ts';
 import type { Logger } from './logger.ts';
@@ -20,6 +20,8 @@ export interface AgentProfile {
   env?: Record<string, string>;
   /** How this agent continues one of its conversations (Claude Code, Codex); none for shells. */
   resume?: ResumeRecipe;
+  /** A new session of it can be given a first message, as its last argument (Claude Code, Codex). */
+  prompt?: boolean;
 }
 
 /**
@@ -30,8 +32,8 @@ export interface AgentProfile {
  */
 export function builtinAgents(platform: NodeJS.Platform = process.platform, shell = platform === 'win32' ? '' : loginShell(platform)): AgentProfile[] {
   const agents: AgentProfile[] = [
-    { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [], resume: recipeFor('claude', 'claude') },
-    { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [], resume: recipeFor('codex', 'codex') },
+    { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', kind: 'agent', command: 'claude', args: [], resume: recipeFor('claude', 'claude'), prompt: true },
+    { id: 'codex', name: 'Codex CLI', vendor: 'OpenAI', kind: 'agent', command: 'codex', args: [], resume: recipeFor('codex', 'codex'), prompt: true },
   ];
   if (platform === 'win32') {
     agents.push(
@@ -101,24 +103,35 @@ export function resolveExecutable(command: string, env: Env, platform = process.
   return undefined;
 }
 
-/** Quote one argument for a Windows command line (MSVC rules). */
-export function quoteWindowsArg(arg: string): string {
-  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg;
+/**
+ * Quote one argument for a batch file. cmd.exe reads the command line before the batch file's
+ * program does, and it knows no backslash escape: after `\"` it takes the quoted text for
+ * finished, so an `&` further on would start another command. Here a quote is doubled instead
+ * (cmd.exe stays inside the quoted text, and the program still reads one quote), and an
+ * argument is left bare only when every character in it means nothing to cmd.exe. cmd.exe
+ * also expands %NAME% inside quotes: `%%cd:~,%` in place of a `%` leaves that one `%` and
+ * nothing to expand (`%cd:~,%` is a piece of the current folder's name that is zero long).
+ */
+export function quoteBatchArg(arg: string): string {
+  if (/^[A-Za-z0-9#$*+\-./:?@\\_]+$/.test(arg) && !arg.endsWith('\\')) return arg;
   let out = '"';
   let backslashes = 0;
   for (const ch of arg) {
     if (ch === '\\') {
       backslashes++;
-    } else if (ch === '"') {
-      out += '\\'.repeat(backslashes * 2 + 1) + '"';
-      backslashes = 0;
     } else {
-      out += '\\'.repeat(backslashes) + ch;
+      // The program reads backslashes before a quote as escapes: double them, then the quote.
+      if (ch === '"') out += '\\'.repeat(backslashes) + '"';
+      else if (ch === '%') out += '%%cd:~,';
       backslashes = 0;
     }
+    out += ch;
   }
-  return out + '\\'.repeat(backslashes * 2) + '"';
+  return out + '\\'.repeat(backslashes) + '"';
 }
+
+/** The longest command line cmd.exe takes. */
+const CMD_LINE_MAX = 8191;
 
 /** Turn a resolved executable into what ConPTY should start. */
 export function buildLaunch(resolvedPath: string, args: string[], env: Env, platform = process.platform): LaunchSpec {
@@ -126,8 +139,18 @@ export function buildLaunch(resolvedPath: string, args: string[], env: Env, plat
   if (platform === 'win32' && (ext === '.cmd' || ext === '.bat')) {
     // Batch shims (e.g. npm-installed CLIs) need cmd.exe, exactly like typing the name in cmd.
     const comspec = envGet(env, 'ComSpec') ?? 'C:\\Windows\\System32\\cmd.exe';
-    const inner = [quoteWindowsArg(resolvedPath), ...args.map(quoteWindowsArg)].join(' ');
-    return { file: comspec, args: `/d /s /c "${inner}"`, resolvedPath };
+    const name = path.win32.basename(resolvedPath);
+    // cmd.exe ends the command at a line break, quoted or not: what follows would be lost.
+    if (args.some((a) => /[\r\n\0]/.test(a))) {
+      throw new HttpError(400, `${name} is a batch file, which cannot be given text with a line break: send it as one line`, 'line-break');
+    }
+    const inner = [quoteBatchArg(resolvedPath), ...args.map(quoteBatchArg)].join(' ');
+    // /e:ON and /v:OFF are cmd.exe's defaults, which the quoting relies on and a registry setting can change.
+    const line = `/d /e:ON /v:OFF /s /c "${inner}"`;
+    if (comspec.length + line.length + 3 > CMD_LINE_MAX) {
+      throw new HttpError(400, `That is too long for ${name}: a batch file takes a command line of at most ${CMD_LINE_MAX} characters`, 'too-long');
+    }
+    return { file: comspec, args: line, resolvedPath };
   }
   return { file: resolvedPath, args, resolvedPath };
 }
@@ -142,6 +165,7 @@ export class AgentRegistry {
     const merged = new Map<string, AgentProfile>(builtins.map((a) => [a.id, { ...a }]));
     for (const c of custom) {
       const base = merged.get(c.id);
+      const shell = (c.kind ?? base?.kind) === 'shell';
       merged.set(c.id, {
         id: c.id,
         name: c.name ?? base?.name ?? c.id,
@@ -152,8 +176,9 @@ export class AgentRegistry {
         env: c.env,
         // The recipe named in config.json, else the built-in one when the command is claude or codex
         // (or when this entry changes the built-in Claude Code or Codex profile).
-        resume:
-          (c.kind ?? base?.kind) === 'shell' ? undefined : (recipeFor(c.command, c.resume) ?? (c.resume === undefined ? base?.resume : undefined)),
+        resume: shell ? undefined : (recipeFor(c.command, c.resume) ?? (c.resume === undefined ? base?.resume : undefined)),
+        // The same two programs, whatever the entry says about resuming.
+        ...(!shell && (takesFirstMessage(c.command, c.resume) || base?.prompt) ? { prompt: true } : {}),
       });
     }
     this.list = [...merged.values()];
@@ -171,8 +196,13 @@ export class AgentRegistry {
     return undefined;
   }
 
-  /** `conversation`: the resume recipe's arguments for this launch, placed as the recipe says. */
-  launchFor(profile: AgentProfile, extraArgs: string[], env: Env, conversation: string[] = []): LaunchSpec {
+  /**
+   * `conversation`: the resume recipe's arguments for this launch, placed as the recipe says.
+   * `prompt`: the agent's first message. It goes last, after an option that takes exactly one
+   * value (Claude Code's --session-id) or after the profile's own arguments, so that no option
+   * before it can take it for its value.
+   */
+  launchFor(profile: AgentProfile, extraArgs: string[], env: Env, conversation: string[] = [], prompt?: string): LaunchSpec {
     const resolved = this.resolve(profile, env);
     if (!resolved) {
       throw new HttpError(
@@ -181,7 +211,8 @@ export class AgentRegistry {
         'agent-not-found',
       );
     }
-    return buildLaunch(resolved, placeArgs(profile.resume, [...profile.args, ...extraArgs], conversation), env);
+    const args = placeArgs(profile.resume, [...profile.args, ...extraArgs], conversation);
+    return buildLaunch(resolved, prompt === undefined ? args : [...args, prompt], env);
   }
 
   /** Availability + version of every profile; versions are cached per binary. */
@@ -199,6 +230,7 @@ export class AgentRegistry {
         args: p.args,
         available: !!resolvedPath,
         resolvedPath,
+        ...(p.prompt ? { prompt: true } : {}),
       };
       if (resolvedPath && p.kind === 'agent') {
         const v = this.version(resolvedPath, env);

@@ -1,9 +1,12 @@
 import {
   Archive,
   ArchiveRestore,
+  Bot,
   Boxes,
   Ellipsis,
   ExternalLink,
+  Eye,
+  EyeOff,
   Folder,
   FolderKanban,
   Keyboard,
@@ -20,18 +23,18 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import type { LocalMachineDetails, MachineView, SessionInfo } from '../../shared/protocol.ts';
+import type { LocalMachineDetails, MachineView, OrchestratorLevel, SessionInfo } from '../../shared/protocol.ts';
 import { AgentMark, OsGlyph, WindowsGlyph } from '../components/icons.tsx';
 import { SessionList, textMatch } from '../components/Lists.tsx';
 import { DetailsPanel, SessionTree, SessionTreeActions, SidePanel } from '../components/Panels.tsx';
 import { sessionMenuItems } from '../components/sessionMenu.tsx';
 import { TerminalView } from '../components/TerminalView.tsx';
 import { Workspace } from '../components/Workspace.tsx';
-import { Empty, MachinePill, SessionPill, Toggle, useMenu, useNow } from '../components/ui.tsx';
+import { Empty, MachinePill, OrchestratorMarks, SessionPill, Toggle, useMenu, useNow } from '../components/ui.tsx';
 import { APP_NAME } from '../../shared/protocol.ts';
 import { api } from '../lib/api.ts';
 import { copyText, isDesktop } from '../lib/desktop.ts';
-import { MACHINE_LABEL, exitLabel, folderName, shortPath, timeAgo } from '../lib/format.ts';
+import { MACHINE_LABEL, exitLabel, shortPath, timeAgo } from '../lib/format.ts';
 import { closePanel, fittedWidths, useLayout, useNarrow, useViewportWidth } from '../lib/layout.ts';
 import { DEFAULT_FONT } from '../lib/settings.ts';
 import { SHORTCUT_HELP } from '../lib/shortcuts.ts';
@@ -43,10 +46,12 @@ import {
   deleteSession,
   errorToast,
   focusActivePaneSoon,
+  hideFromOrchestrator,
   machineById,
   openSession,
   projectOf,
   offersResume,
+  refOfSessionKey,
   restartSession,
   resumeTitle,
   restoreSession,
@@ -71,7 +76,7 @@ export function DashboardPage() {
   const attention = running.filter((x) => x.session.attention).length;
   const stopped = items.length - running.length;
   const online = machines.filter((m) => m.status === 'online').length;
-  const projects = new Set(items.map((x) => x.session.group || folderName(x.session.cwd))).size;
+  const projects = new Set(items.map((x) => projectOf(x.session))).size;
   const ts = machines.find((m) => m.isLocal)?.info?.tailscale;
 
   // No automatic pick: showing a session here makes this view its size (each resize makes the
@@ -379,6 +384,7 @@ function MachineRow({ machine }: { machine: MachineView }) {
 
 export function ProjectsPage() {
   const machines = useStore((s) => s.machines);
+  const orchestrator = useStore((s) => s.orchestrator);
   const projects = useMemo(() => {
     const map = new Map<string, { machine: MachineView; session: SessionInfo }[]>();
     for (const it of allSessions(machines)) {
@@ -404,8 +410,9 @@ export function ProjectsPage() {
         {projects.map(([name, list]) => {
           const latest = [...list].sort((a, b) => b.session.createdAt - a.session.createdAt)[0]!;
           const running = list.filter((x) => x.session.status !== 'exited').length;
+          const hidden = orchestrator.hiddenProjects.includes(name);
           return (
-            <div className="panel" key={name}>
+            <div className="panel" key={name} data-project={name}>
               <div className="panel-header">
                 <FolderKanban size={18} color="var(--accent-text)" />
                 <div className="grow" style={{ minWidth: 0 }}>
@@ -415,6 +422,22 @@ export function ProjectsPage() {
                   </div>
                 </div>
                 <span className="pill">{running} running</span>
+                {/* Like the eye of a password field: it shows whether the orchestrator sees the project, and a click changes it. */}
+                {(hidden || orchestrator.level !== 'off') && (
+                  <button
+                    className={`icon-btn small ${hidden ? 'orch-hidden' : ''}`}
+                    aria-pressed={hidden}
+                    aria-label={`Hide ${name} from the orchestrator`}
+                    title={
+                      hidden
+                        ? 'Hidden from the orchestrator: it neither lists these sessions, reads their screens nor changes them. Click to show the project to it again.'
+                        : 'The orchestrator can see this project. Click to hide it, with the sessions started in it later.'
+                    }
+                    onClick={() => void hideFromOrchestrator({ project: name, hidden: !hidden }, name)}
+                  >
+                    {hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                )}
               </div>
               <div className="panel-body" style={{ display: 'grid', gap: 6 }}>
                 {list.map(({ machine, session }) => (
@@ -426,6 +449,7 @@ export function ProjectsPage() {
                         {session.agentName} · {machine.name}
                       </div>
                     </div>
+                    <OrchestratorMarks machineId={machine.id} session={session} />
                     <SessionPill session={session} machine={machine} />
                   </button>
                 ))}
@@ -529,6 +553,7 @@ export function ArchivePage() {
                             {shortPath(session.cwd)}
                           </div>
                         </div>
+                        <OrchestratorMarks machineId={machine.id} session={session} />
                       </div>
                     </td>
                     <td>
@@ -599,6 +624,120 @@ function FontField({ value }: { value: string }) {
         Default
       </button>
     </div>
+  );
+}
+
+const LEVEL_PILL: Record<OrchestratorLevel, { label: string; cls: string }> = {
+  off: { label: 'Off', cls: '' },
+  read: { label: 'Read only', cls: 'accent' },
+  manage: { label: 'Read and manage', cls: 'warning' },
+};
+
+/**
+ * What an agent the person runs may do to their sessions through `asterism mcp`, and what is
+ * kept out of its sight. The level itself is set in config.json (see docs/SECURITY.md).
+ */
+function OrchestratorSection({ dataDir }: { dataDir?: string }) {
+  const view = useStore((s) => s.orchestrator);
+  const machines = useStore((s) => s.machines);
+  const sep = dataDir?.includes('\\') ? '\\' : '/';
+  const file = (name: string) => (dataDir ? `${dataDir}${sep}${name}` : name);
+  // As the service matches them: by id, or by name whatever its case.
+  const startOn = view.createOn.map((x) => machines.find((m) => m.id === x || m.name.toLowerCase() === x.toLowerCase())?.name ?? `${x} (not one of your machines)`);
+  const hidden = view.hiddenSessions.map((key) => {
+    const ref = refOfSessionKey(key);
+    return { key, ref, session: sessionByRef(ref, machines), machine: machineById(ref.machineId, machines) };
+  });
+  const nothingHidden = hidden.length === 0 && view.hiddenProjects.length === 0;
+  return (
+    <section className="panel" data-testid="orchestrator-settings">
+      <div className="panel-header">
+        <Bot size={18} />
+        <span className="panel-title">Orchestrator</span>
+      </div>
+      <div className="panel-body">
+        <div className="setting-row" style={{ alignItems: 'flex-start' }}>
+          <div className="text">
+            <div className="label">What an agent may do with your sessions</div>
+            <div className="desc">
+              {view.level === 'off' && <>No agent can see or change your sessions through {APP_NAME}. </>}
+              {view.level === 'read' && <>An agent that runs <span className="mono">asterism mcp</span> on this computer can list your sessions on every machine and read their screens. It cannot change them. </>}
+              {view.level === 'manage' && (
+                <>
+                  An agent that runs <span className="mono">asterism mcp</span> on this computer can list your sessions on every machine and read their screens, and also start, rename, stop, archive, resume and delete them. It never types into a
+                  running session.{' '}
+                </>
+              )}
+              The level is <span className="mono">orchestrator.level</span> (<span className="mono">off</span>, <span className="mono">read</span> or <span className="mono">manage</span>) in{' '}
+              <span className="mono">{file('config.json')}</span>; a change applies at once, without a restart.
+            </div>
+          </div>
+          <span className={`pill ${LEVEL_PILL[view.level].cls}`} data-testid="orchestrator-level">
+            {LEVEL_PILL[view.level].label}
+          </span>
+        </div>
+        {view.level === 'manage' && (
+          <div className="setting-row">
+            <div className="text">
+              <div className="label">Where it may start sessions</div>
+              <div className="desc">
+                {startOn.length > 0 ? startOn.join(', ') : 'Nowhere'}. Only agents, never a shell. The machines are <span className="mono">orchestrator.createOn</span> in the same file.
+              </div>
+            </div>
+          </div>
+        )}
+        <div className="setting-row" style={{ alignItems: 'flex-start' }}>
+          <div className="text">
+            <div className="label">Hidden from it</div>
+            <div className="desc">
+              What a session shows on screen is sent to the orchestrating agent's AI provider when it reads it. A hidden session or project is neither listed, read nor changed by it.
+              {nothingHidden && (view.level === 'off' ? ' Once it is on, hide one from its menu (right-click it), or a project on the Projects page.' : ' Nothing is hidden: hide a session from its menu (right-click it), or a project on the Projects page.')}
+            </div>
+            {!nothingHidden && (
+              <div className="hidden-list">
+                {view.hiddenProjects.map((name) => (
+                  <div className="hidden-item" key={`p:${name}`}>
+                    <FolderKanban size={15} />
+                    <span className="grow ellipsis" title={name}>
+                      {name} <span className="faint">· project</span>
+                    </span>
+                    <button className="btn small ghost" aria-label={`Show ${name} to the orchestrator`} onClick={() => void hideFromOrchestrator({ project: name, hidden: false }, name)}>
+                      <Eye size={14} /> Show again
+                    </button>
+                  </div>
+                ))}
+                {hidden.map(({ key, ref, session, machine }) => (
+                  <div className="hidden-item" key={`s:${key}`}>
+                    {session ? <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} /> : <SquareTerminal size={15} />}
+                    <span className="grow ellipsis" title={session?.name}>
+                      {session?.name ?? 'A session'} <span className="faint">· {machine?.name ?? 'a machine that is not connected'}</span>
+                    </span>
+                    <button
+                      className="btn small ghost"
+                      aria-label={`Show ${session?.name ?? 'this session'} to the orchestrator`}
+                      onClick={() => void hideFromOrchestrator({ ...ref, hidden: false }, session?.name ?? 'This session')}
+                    >
+                      <Eye size={14} /> Show again
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {view.level !== 'off' && (
+          <div className="setting-row">
+            <div className="text">
+              <div className="label">What it did</div>
+              <div className="desc">
+                Every call is written to <span className="mono">{file(`logs${sep}orchestrator.log`)}</span> with its arguments, never with what a screen showed. Sessions it started, stopped or archived carry a{' '}
+                <Bot size={13} style={{ verticalAlign: '-2px' }} aria-label="robot" /> mark in your lists.
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -766,6 +905,8 @@ export function SettingsPage() {
             )}
           </div>
         </section>
+
+        <OrchestratorSection dataDir={local?.dataDir} />
 
         <section className="panel">
           <div className="panel-header">

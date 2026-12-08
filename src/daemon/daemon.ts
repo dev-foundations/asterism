@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline, type Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { APP_ID, type AccessGrant, type JoinRequest } from '../shared/protocol.ts';
+import { APP_ID, type AccessGrant, type HostFeature, type JoinRequest } from '../shared/protocol.ts';
 import { AgentRegistry } from './agents.ts';
 import { defaultDataDir, loadConfig, newToken, saveConfig, writeJsonAtomic, type DaemonConfig } from './config.ts';
 import { EnvProvider } from './env.ts';
@@ -57,6 +57,8 @@ export interface StartOptions {
   observeApi?: (e: ApiObservation) => void;
   /** Tests only: the home folder whose ~/.claude and ~/.codex records are read (default: the user's). */
   agentHome?: string;
+  /** Tests only: the features this machine says it has, as one on an older version would. */
+  hostFeatures?: HostFeature[];
 }
 
 export interface ApiObservation {
@@ -177,7 +179,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<Daemon> {
   sessions.on('removed', syncSleepGuard);
   syncSleepGuard();
 
-  const hostApi = createHostApi({ config, sessions, agents, env, log: log.child('host'), appVersion: APP_VERSION, startedAt });
+  const hostApi = createHostApi({ config, sessions, agents, env, log: log.child('host'), appVersion: APP_VERSION, startedAt, features: opts.hostFeatures });
   const hub = new Hub({ dir, log: log.child('hub'), local: () => ({ id: config.machineId, name: os.hostname(), port, token: config.hostToken }) });
 
   let tsServer: http.Server | undefined;

@@ -11,7 +11,9 @@ same TUI, colours, slash commands,
 permission prompts, keyboard shortcuts, logins, subscriptions and settings. Asterism
 only relays your keystrokes and the screen. It never calls an LLM API,
 never runs `claude -p` / `codex exec`, never reads provider traffic or credentials and
-never types for the agent.
+never types for the agent. If you turn the orchestrator on (it is off by default), one of
+your own agents can also read what the others show and tidy them up, through a fixed set
+of tools.
 
 ## What it does
 
@@ -44,6 +46,14 @@ never types for the agent.
   from the agent's own terminal bell or desktop notification, and raises a toast, an OS
   notification and a taskbar flash. Per machine: online, offline, access denied or
   update needed.
+- **Orchestrator** (off until you turn it on): ask one of your agents how the others are
+  doing, which ones need you and what they ask, or to be told when one finishes; with the
+  `manage` level it also archives the finished ones, starts one session per task with its
+  first message, renames them and resumes them after a reboot. It works through
+  `asterism mcp`, a fixed list of tools for Claude Code, Codex or any MCP client. It
+  never types into a running session or answers its prompts, never stops one that is
+  working, and does not see the sessions and projects you hide from it. What a session
+  shows goes to that agent's AI provider: see [docs/SECURITY.md](docs/SECURITY.md).
 - **Desktop app** for Windows (WebView2) that hands every shortcut to the terminal,
   including the Ctrl+W, Ctrl+T and Ctrl+N a browser tab would keep. The same UI also works
   in a browser, which is how a Mac shows it. A Linux server is managed from the PC you
@@ -55,9 +65,9 @@ Build the releases once, then install them on every machine:
 
 ```powershell
 npm ci
-npm run package          # -> release\Asterism-0.8.1-win-x64.zip
-npm run package:mac      # -> release\Asterism-0.8.1-macos-arm64.tar.gz (builds on Windows too)
-npm run package:linux    # -> release\Asterism-0.8.1-linux-x64.tar.gz and -linux-arm64 (needs Docker)
+npm run package          # -> release\Asterism-0.9.0-win-x64.zip
+npm run package:mac      # -> release\Asterism-0.9.0-macos-arm64.tar.gz (builds on Windows too)
+npm run package:linux    # -> release\Asterism-0.9.0-linux-x64.tar.gz and -linux-arm64 (needs Docker)
 ```
 
 On each Windows PC, unzip the release and run:
@@ -69,16 +79,16 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 On each Mac (Apple Silicon, macOS 13.5 or later), in Terminal:
 
 ```bash
-tar -xzf Asterism-0.8.1-macos-arm64.tar.gz
-bash Asterism-0.8.1-macos-arm64/install.sh
+tar -xzf Asterism-0.9.0-macos-arm64.tar.gz
+bash Asterism-0.9.0-macos-arm64/install.sh
 ```
 
 On each Linux machine (x64 or ARM64, with systemd: Ubuntu 22.04 or later, Debian 12 or
 later and the like), over SSH as the user that should run the agents:
 
 ```bash
-tar -xzf Asterism-0.8.1-linux-x64.tar.gz
-bash Asterism-0.8.1-linux-x64/install.sh
+tar -xzf Asterism-0.9.0-linux-x64.tar.gz
+bash Asterism-0.9.0-linux-x64/install.sh
 ```
 
 The PC you work from then shows everything under **Start → Asterism**. Install it the
@@ -118,19 +128,24 @@ on Windows and `/bin/sh` on macOS and Linux.
 | `test/integration/resume.test.ts` | With a fake Claude Code and Codex that keep conversations as they do: each session continues its own conversation, even two in one folder; a session nobody typed in starts afresh with a new id, and one that got a message without a keystroke (Remote Control) is continued; `/clear` and a pick from the list are followed; a conversation that cannot be continued opens the agent's list, and is forgotten once the list has stayed up; an agent that cannot start at all keeps the conversation (also one nobody typed in) for the next Resume; New conversation drops the arguments that pick a conversation; a hub without a mode gets the old Restart and the hub passes the mode on; Codex's conversation is found after its first message and resumed with `resume <id>`; two Codex sessions in one folder get the list; conversations survive a service restart, older sessions get the list |
 | `test/integration/flow.test.ts` | A backed-up viewer never slows the program: it is skipped, then resynced with a snapshot that contains what it missed |
 | `test/integration/previews.test.ts` | A page gets its own site, framed only by the UI, and loads the files next to it; the link resolver keeps the longest candidate that is a file; byte ranges, revalidation and HEAD, as video needs; hidden files, links out of the folder, odd names and foreign hosts are refused; a viewer that leaves stops the transfer; a busy preview port does not stop the service; the address stays the same after a restart |
-| `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten, one saved with a byte order mark is read |
+| `test/integration/orchestrator.test.ts` | The orchestrator is off until config.json says otherwise, and the level changes without a restart; `read` lists and reads and is refused every tool that changes a session; only the tools of the list exist, each with its own arguments; a screen is read as plain text between markers the program cannot have printed; a wait answers when the state arrives, when the time is up, or when the caller goes away; hidden sessions and projects are neither listed, read nor changed; it starts agents only, on the machines listed, never a shell, at most twenty a minute; a first message reaches Claude Code and Codex as one argument exactly as written, is not sent again by Resume, and cannot be an option or a command; a working session is neither stopped nor archived, and only an archived one is deleted; every call is in its own log with its arguments, never with what a screen showed; marks and the hidden list survive a restart, after which the sessions it ended say so and a resumed one continues its own conversation; a machine on an older version is read through its transcript; another machine is reached through the hub |
+| `test/integration/mcp.test.ts` | `asterism mcp` as a real child process, driven over stdin and stdout: the handshake and the revision without one, the fixed tool list with its schemas and hints, a session started, read, waited for, archived and deleted through it; a refusal by the service is a failed tool call that says why; a cancelled wait stops the service waiting; lines that are not messages; it reads config.json at each call, never writes it and does not start the service; it ends when its input ends; on Windows, behind a batch file as the installed `asterism.cmd` is |
+| `test/unit/core.test.ts` | Pairing codes, tailnet address ranges, the clean session environment, command resolution and quoting, on Windows every argument reaches the program behind a batch file as written and none runs as a command (with the real cmd.exe), terminal-report detection, token comparison, machine-host validation, a broken config.json is refused and never overwritten, one saved with a byte order mark is read |
 | `test/unit/resume.test.ts` | Which commands get Claude Code's or Codex's resume rules, custom rules, where the arguments go, the arguments that already choose a conversation, UUIDv7 times, Claude Code's process records (never its `.key` files) and Codex's conversation files (id, folder and source only) |
 | `test/unit/platforms.test.ts` | Where data lives per OS; on a Mac, the login shell's environment without the shell's own state or nested-session markers, a UTF-8 locale, the fallback PATH, the probe's output parsing, and a shell that hangs; built-in shells per OS; finding the Tailscale CLI on a Mac, also when Tailscale is installed after the service started; Mac paths in breadcrumbs and shortened paths; the macOS archive keeps permissions and long paths; on a Mac also node-pty's helper and staying awake while sessions run; on Linux, the service's runtime folder and session bus reach the sessions with a UTF-8 locale, the systemd unit's place, finding the user's service manager from a `su -` shell, `asterism start` clearing a tripped start limit, the distribution's name from `/etc/os-release`, finding the Tailscale CLI, a tagged Tailscale device, the PATH the login shell starts from, and variables that differ only in case; the Windows build number is read on Windows only; the Linux package's terminal library needs nothing newer than glibc 2.28 and GCC 8's C++ runtime, and a symbol list without a glibc version is refused |
 | `test/unit/previews.test.ts` | File links in a terminal (links and paths that Claude Code and Codex break over lines, lines the terminal wrapped, what is not a file link), paths from links per OS, which folders a page may read, byte ranges, kinds of file, and preview labels: stable per machine and folder, kept across restarts, active only when opened |
+| `test/unit/orchestrator.test.ts` | What a first message may be, and which programs take one; how a screen and a list of sessions are cut to size; the tool list, its levels and what clients keep of its descriptions; a tool's arguments; the orchestrator's block in config.json (read at every call, kept when the service saves, off when broken); the names the UI and the orchestrator share for a session's state, project and hiding |
 | `test/e2e/resume.test.ts` | A stopped agent session shows Resume and New conversation (its pane and its menu), a stopped shell Restart; Resume continues the conversation |
 | `test/e2e/previews.test.ts` | A clicked path opens beside the terminal; the page works but never gets the sign-in |
+| `test/e2e/orchestrator.test.ts` | Settings shows the orchestrator's level, also when config.json changes under an open window; a session or a project is hidden and shown again from the UI, and is then out of the orchestrator's sight; a session it points to is offered in a notice while the keyboard stays where it was; what it started, stopped and archived is marked and said in the feed |
 | `test/e2e/ui-smoke.test.ts` | Headless Edge signs in, creates a session from the UI and types into it, checks that keys typed in a dialog never reach the terminal, reloads, and finds the same session and screen; side panels, one resize per drag, the theme; Archive asks only for a working session and Undo puts it back in its pane, Delete always asks, archived sessions only on the Archive page (after Projects in the icon bar), which restores them and deletes all; grouping by project, a project's `+`, New session and Move to project with existing projects; New session with two machines, switching to an agent the other machine has; a session behind a maximized pane comes into view when opened, and Maximize keeps the keyboard |
 
 ## Layout
 
 ```
 src/shared/protocol.ts   wire types shared by the daemon and the UI
-src/daemon/              the per-machine service (host API, hub, ConPTY / Unix PTY sessions)
+src/daemon/              the per-machine service (host API, hub, ConPTY / Unix PTY sessions,
+                         the orchestrator and `asterism mcp`)
 src/web/                 React + xterm.js UI
 desktop/                 WebView2 desktop window (.NET 10, Windows)
 scripts/                 package.ps1, install.ps1, uninstall.ps1, build-desktop.ps1 (Windows);
@@ -162,3 +177,8 @@ docs/                    INSTALL, ARCHITECTURE, SECURITY
   over SSH (not verified yet).
 - Previews show files, not running web servers: a page an agent serves with `npm run dev`
   on another machine is not reachable from here yet. Markdown shows as plain text.
+- The orchestrator sees what a session shows on its screen, not the agent's own history of
+  the conversation, and Asterism has no "finished" state: the orchestrating agent judges
+  that from the screen and can be wrong. It cannot type into a running session, and it
+  is reached only from the PC you work from. Tried with Claude Code on Windows; not yet
+  with a Codex session, nor with the real agents on a Mac or Linux.

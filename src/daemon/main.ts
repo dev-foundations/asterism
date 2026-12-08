@@ -9,6 +9,7 @@
 //   asterism rotate-token  invalidate the pairing code (remote hubs must pair again)
 //   asterism url           print the sign-in URL
 //   asterism join <pc>     let the PC you work from (its Tailscale name) manage this one
+//   asterism mcp           the orchestrator's MCP server, for an agent to run (see docs/INSTALL.md)
 //   asterism version       print the version
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,6 +21,7 @@ import { APP_VERSION, AlreadyRunningError, startDaemon } from './daemon.ts';
 import { requestJoin } from './join.ts';
 import { startWithSystemd } from './linux.ts';
 import { startWithLaunchd } from './macos.ts';
+import { serveMcp } from './mcp.ts';
 
 const entry = fileURLToPath(import.meta.url);
 const [command = 'help', ...rest] = process.argv.slice(2);
@@ -204,6 +206,17 @@ async function main(): Promise<void> {
       await ensureRunning();
       const machine = await requestJoin(target, { port: config.port, token: config.hostToken });
       out(`Joined ${target}: this PC is listed there as "${machine.name}".`);
+      return;
+    }
+    case 'mcp': {
+      // Run by an agent, not by a person: stdout carries the protocol and nothing else. It only
+      // reads config.json (local() would also write it), and it does not start the service.
+      const log = (line: string) => void process.stderr.write(`asterism mcp: ${line}\n`);
+      process.on('uncaughtException', (err) => log(err.stack ?? String(err)));
+      process.on('unhandledRejection', (err) => log(err instanceof Error ? (err.stack ?? err.message) : String(err)));
+      await serveMcp({ dir: defaultDataDir(), version: APP_VERSION, input: process.stdin, output: process.stdout, log });
+      // Once the last answer is written.
+      process.stdout.write('', () => process.exit(0));
       return;
     }
     case 'version':

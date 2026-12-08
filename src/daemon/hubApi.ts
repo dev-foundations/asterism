@@ -10,7 +10,9 @@ import {
   type AddMachineRequest,
   type ArchiveSessionRequest,
   type CreateSessionRequest,
+  type HideRequest,
   type HubEvent,
+  type HubState,
   type LocalMachineDetails,
   type MachineView,
   type PreviewInfo,
@@ -27,6 +29,7 @@ import { HttpError, Router, readJsonBody } from './http.ts';
 import type { PreviewGrants, PreviewServer } from './previews.ts';
 import type { Hub } from './hub.ts';
 import type { Logger } from './logger.ts';
+import { Orchestrator } from './orchestrator.ts';
 import { localTailscaleAddresses, tailscaleStatus } from './tailscale.ts';
 
 export interface HubApiDeps {
@@ -47,6 +50,19 @@ const WORKSPACE_MAX_BYTES = 256 * 1024;
 export function createHubApi(deps: HubApiDeps) {
   const { hub, log } = deps;
   const workspaceFile = path.join(deps.dir, 'workspace.json');
+
+  /** One sender per open window of the UI. */
+  const windows = new Set<(e: HubEvent) => void>();
+  const orchestrator = new Orchestrator({
+    dir: deps.dir,
+    hub,
+    log,
+    broadcast: (e) => {
+      for (const send of windows) send(e);
+      return windows.size;
+    },
+  });
+  const state = (): HubState => ({ ...hub.state(), orchestrator: orchestrator.view() });
 
   function localDetails(): LocalMachineDetails {
     const ts = localTailscaleAddresses();
@@ -78,7 +94,7 @@ export function createHubApi(deps: HubApiDeps) {
   }
 
   const router = new Router()
-    .add('GET', '/api/state', () => hub.state())
+    .add('GET', '/api/state', () => state())
     // ---------------------------------------------------------------- machines
     .add('POST', '/api/machines', async ({ req }) => hub.add(await readJsonBody<AddMachineRequest>(req)))
     .add('PATCH', '/api/machines/:mid', async ({ req, params }) => hub.update(params.mid!, await readJsonBody<UpdateMachineRequest>(req)))
@@ -158,7 +174,18 @@ export function createHubApi(deps: HubApiDeps) {
     .add('POST', '/api/admin/shutdown', () => {
       setTimeout(() => deps.shutdown(), 50);
       return { ok: true };
-    });
+    })
+    // ---------------------------------------------------------------- orchestrator
+    // What `asterism mcp` calls, and all it calls: one tool of the fixed list at a time.
+    .add('POST', '/api/orchestrator/tools/:name', async ({ req, res, params }) => {
+      const body = await readJsonBody<{ arguments?: unknown; client?: unknown }>(req);
+      // A wait can last minutes; it ends when the caller goes away.
+      const gone = new AbortController();
+      res.on('close', () => gone.abort());
+      return orchestrator.call(params.name!, body, gone.signal);
+    })
+    // The UI's own: what the user keeps out of the orchestrator's sight.
+    .add('PUT', '/api/orchestrator/hidden', async ({ req }) => orchestrator.setHidden(await readJsonBody<HideRequest>(req)));
 
   // ------------------------------------------------------------------ websockets
 
@@ -168,14 +195,16 @@ export function createHubApi(deps: HubApiDeps) {
     const send = (e: HubEvent) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(e));
     };
-    send({ type: 'state', state: hub.state() });
+    send({ type: 'state', state: state() });
     const onMachine = (machine: MachineView) => send({ type: 'machine', machine });
     const onRemoved = (id: string) => send({ type: 'machine-removed', id });
     hub.on('machine', onMachine);
     hub.on('removed', onRemoved);
+    windows.add(send);
     const ping = setInterval(() => ws.readyState === WebSocket.OPEN && ws.ping(), 20_000);
     ws.on('close', () => {
       clearInterval(ping);
+      windows.delete(send);
       hub.off('machine', onMachine);
       hub.off('removed', onRemoved);
     });
@@ -260,6 +289,7 @@ export function createHubApi(deps: HubApiDeps) {
   }
 
   function close(): void {
+    orchestrator.close();
     for (const ws of wss.clients) ws.terminate();
     wss.close();
   }

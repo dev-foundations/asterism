@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_PORT } from '../shared/protocol.ts';
+import { DEFAULT_PORT, type OrchestratorLevel } from '../shared/protocol.ts';
 
 export type IdentityCheck = 'same-user' | 'allowlist' | 'off';
 
@@ -47,6 +47,15 @@ export interface DaemonConfig {
   previewPort?: number;
   /** Extra agents or overrides of the built-in ones (matched by id). */
   agents: CustomAgentConfig[];
+  /** What an agent may do here through `asterism mcp`; absent means off. */
+  orchestrator?: OrchestratorConfig;
+}
+
+export interface OrchestratorConfig {
+  /** `read`: see sessions and their screens. `manage`: also start, rename, stop, archive, resume and delete them. */
+  level: OrchestratorLevel;
+  /** The machines, by the name the Machines page shows or by id, where it may start sessions. */
+  createOn: string[];
 }
 
 /**
@@ -133,13 +142,37 @@ export function loadConfig(dir: string): DaemonConfig {
     keepAwake: typeof raw.keepAwake === 'boolean' ? raw.keepAwake : true,
     ...(Number.isInteger(raw.previewPort) && (raw.previewPort as number) > 0 && (raw.previewPort as number) < 65536 ? { previewPort: raw.previewPort } : {}),
     agents: Array.isArray(raw.agents) ? raw.agents.filter(isCustomAgent) : [],
+    ...(raw.orchestrator !== undefined ? { orchestrator: normalizeOrchestrator(raw.orchestrator) } : {}),
   };
   if (JSON.stringify(cfg) !== JSON.stringify(raw)) writeJsonAtomic(file, cfg);
   return cfg;
 }
 
+export function normalizeOrchestrator(raw: unknown): OrchestratorConfig {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const level = typeof o.level === 'string' ? o.level.trim().toLowerCase() : '';
+  const names = Array.isArray(o.createOn) ? o.createOn.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean) : [];
+  return { level: level === 'read' || level === 'manage' ? level : 'off', createOn: [...new Set(names)].slice(0, 64) };
+}
+
+/**
+ * The orchestrator's settings as config.json holds them at this moment. They are read at every
+ * call and not once at the start: turning it on or off must not need a restart of the service,
+ * which would end every session on this computer. A file that cannot be read means off.
+ */
+export function readOrchestratorConfig(dir: string): OrchestratorConfig {
+  return normalizeOrchestrator(readJson<{ orchestrator?: unknown }>(path.join(dir, 'config.json'))?.orchestrator);
+}
+
 export function saveConfig(dir: string, cfg: DaemonConfig): void {
-  writeJsonAtomic(path.join(dir, 'config.json'), cfg);
+  const file = path.join(dir, 'config.json');
+  // The orchestrator's block lives in the file (see readOrchestratorConfig): what was loaded
+  // at the start may be older than what the file says now, and must not be written over it.
+  const next: DaemonConfig = { ...cfg };
+  delete next.orchestrator;
+  const live = readJson<{ orchestrator?: unknown }>(file)?.orchestrator;
+  if (live !== undefined) next.orchestrator = normalizeOrchestrator(live);
+  writeJsonAtomic(file, next);
 }
 
 function clampInt(v: unknown, min: number, max: number, fallback: number): number {

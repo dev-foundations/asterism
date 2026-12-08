@@ -1,8 +1,21 @@
 import { create } from 'zustand';
-import { isWorking, type CreateSessionRequest, type HubEvent, type MachineView, type PreviewInfo, type SessionInfo } from '../../shared/protocol.ts';
+import {
+  hiddenFromOrchestrator,
+  isWorking,
+  projectOf,
+  sessionKey,
+  type CreateSessionRequest,
+  type HideRequest,
+  type HubEvent,
+  type MachineView,
+  type OrchestratorMark,
+  type OrchestratorView,
+  type PreviewInfo,
+  type SessionInfo,
+} from '../../shared/protocol.ts';
 import { ApiError, api, type HubConnection } from './api.ts';
 import { notify, setAttention, copyText } from './desktop.ts';
-import { MACHINE_LABEL, exitLabel, folderName } from './format.ts';
+import { MACHINE_LABEL, exitLabel } from './format.ts';
 import { clampFont, loadSettings, saveSettings, type Settings } from './settings.ts';
 import { existingController } from './terminal.ts';
 import {
@@ -81,7 +94,12 @@ export interface AppState {
   toasts: Toast[];
   settings: Settings;
   activity: ActivityItem[];
+  /** What an orchestrating agent may do on this computer, what is hidden from it, and what it did. */
+  orchestrator: OrchestratorView;
 }
+
+/** Until the service says otherwise (and for a service from before the orchestrator existed). */
+const NO_ORCHESTRATOR: OrchestratorView = { level: 'off', createOn: [], hiddenSessions: [], hiddenProjects: [], marks: {} };
 
 function pageFromHash(): Page {
   const p = location.hash.replace(/^#\/?/, '') as Page;
@@ -98,6 +116,7 @@ export const useStore = create<AppState>(() => ({
   toasts: [],
   settings: loadSettings(),
   activity: [],
+  orchestrator: NO_ORCHESTRATOR,
 }));
 
 const set = useStore.setState;
@@ -171,9 +190,7 @@ export function resumeTitle(session: SessionInfo): string {
 }
 
 /** The project a session belongs to: the one set for it, or its folder's name. */
-export function projectOf(s: SessionInfo): string {
-  return s.group || folderName(s.cwd);
-}
+export { projectOf };
 
 /** Existing project names (archived sessions count), the most recently used first. */
 export function projectNames(machines: MachineView[]): string[] {
@@ -300,11 +317,13 @@ function settleExpected(key: string): void {
 }
 
 export function applyHubEvent(e: HubEvent): void {
+  if (e.type === 'orchestrator') return applyOrchestrator(e.orchestrator);
+  if (e.type === 'show-session') return pointToSession({ machineId: e.machineId, sessionId: e.sessionId });
   const before = get().machines;
   const diffable = baselineSeen;
   if (e.type === 'state') baselineSeen = true;
   if (e.type === 'state') {
-    set({ machines: e.state.machines.map(withExpected), localMachineId: e.state.localMachineId });
+    set({ machines: e.state.machines.map(withExpected), localMachineId: e.state.localMachineId, orchestrator: e.state.orchestrator ?? NO_ORCHESTRATOR });
   } else if (e.type === 'machine') {
     // A machine the list did not have: added here, or joined from that machine.
     if (!get().machines.some((m) => m.id === e.machine.id)) {
@@ -324,6 +343,125 @@ export function applyHubEvent(e: HubEvent): void {
   // The first full state is the starting point, not news.
   if (diffable) recordActivity(before, get().machines);
   afterMachinesChanged();
+}
+
+// ------------------------------------------------------------------ the orchestrator
+
+const MARK_VERB: Record<keyof OrchestratorMark, string> = { created: 'started', stopped: 'stopped', archived: 'archived' };
+
+/** "Started by the orchestrator · stopped by the orchestrator", for a session's tooltip and details. */
+export function markText(mark: OrchestratorMark | undefined): string | undefined {
+  if (!mark) return undefined;
+  const parts = (Object.keys(MARK_VERB) as (keyof OrchestratorMark)[]).filter((k) => mark[k] !== undefined).map((k) => `${MARK_VERB[k]} by the orchestrator`);
+  return parts.length ? parts.join(' · ').replace(/^./, (c) => c.toUpperCase()) : undefined;
+}
+
+/** The session a key of the orchestrator's lists names (a session's id never holds a slash). */
+export function refOfSessionKey(key: string): SessionRef {
+  const cut = key.lastIndexOf('/');
+  return { machineId: key.slice(0, cut), sessionId: key.slice(cut + 1) };
+}
+
+export function orchestratorMark(ref: SessionRef, view = get().orchestrator): OrchestratorMark | undefined {
+  return view.marks[sessionKey(ref.machineId, ref.sessionId)];
+}
+
+export function isHiddenFromOrchestrator(machineId: string, session: SessionInfo, view = get().orchestrator): boolean {
+  return hiddenFromOrchestrator(view, machineId, session);
+}
+
+function addActivity(found: Omit<ActivityItem, 'id' | 'at'>[]): void {
+  if (found.length === 0) return;
+  const at = Date.now();
+  set((s) => ({ activity: [...found.map((f) => ({ ...f, id: ++activitySeq, at })).reverse(), ...s.activity].slice(0, 60) }));
+}
+
+/** The machine's own event, which names a session the orchestrator has just started, comes a moment after the orchestrator's. */
+const NAME_WAIT_MS = 800;
+
+/** What the service says the orchestrator may do, hides from it and saw it do: the feed notes what it did. */
+function applyOrchestrator(next: OrchestratorView): void {
+  const prev = get().orchestrator;
+  set({ orchestrator: next });
+  if (prev.level !== next.level) {
+    addActivity([
+      {
+        tone: next.level === 'off' ? 'neutral' : 'warning',
+        text: next.level === 'off' ? 'The orchestrator is turned off' : `The orchestrator may now ${next.level === 'manage' ? 'read and manage' : 'read'} your sessions`,
+        detail: 'Set in config.json on this computer',
+      },
+    ]);
+  }
+  const did: { ref: SessionRef; what: keyof OrchestratorMark }[] = [];
+  for (const [key, mark] of Object.entries(next.marks)) {
+    for (const what of Object.keys(MARK_VERB) as (keyof OrchestratorMark)[]) {
+      if (mark[what] !== undefined && mark[what] !== prev.marks[key]?.[what]) did.push({ ref: refOfSessionKey(key), what });
+    }
+  }
+  if (did.length === 0) return;
+  const record = () =>
+    addActivity(
+      did.map(({ ref, what }) => ({
+        tone: 'neutral' as const,
+        text: `The orchestrator ${MARK_VERB[what]} ${sessionByRef(ref)?.name ?? 'a session'}`,
+        detail: machineById(ref.machineId)?.name,
+        ref: what === 'archived' ? undefined : ref,
+      })),
+    );
+  if (did.some(({ ref }) => !sessionByRef(ref))) setTimeout(record, NAME_WAIT_MS);
+  else record();
+}
+
+/** The notice shown for each session the orchestrator pointed to, while it is on screen. */
+const pointedTo = new Map<string, string>();
+const POINT_MS = 30_000;
+
+/**
+ * The orchestrator points the person to a session. This window does not switch to it by
+ * itself: the person may be typing, and what they type next must not land in another
+ * session (which may be waiting for a yes or a no). It offers to open it, and the feed keeps
+ * the pointer for when the notice has gone.
+ */
+function pointToSession(ref: SessionRef, mayWait = true): void {
+  const session = sessionByRef(ref);
+  const machine = machineById(ref.machineId);
+  if (!session || !machine) {
+    // One it has just started: this window hears of it from its machine a moment later.
+    if (mayWait) setTimeout(() => pointToSession(ref, false), NAME_WAIT_MS);
+    return;
+  }
+  if (isHiddenFromOrchestrator(ref.machineId, session)) return;
+  const key = refKey(ref);
+  const shown = pointedTo.get(key);
+  if (shown && get().toasts.some((t) => t.id === shown)) return;
+  // Looked up again when the button is used: the session may have been archived or deleted since.
+  const open = () => {
+    const now = sessionByRef(ref);
+    if (!now) toast({ kind: 'info', title: `${session.name} is no longer there` }, 4_000);
+    else if (isArchived(now)) setPage('archive');
+    else openSession(ref);
+  };
+  const archived = isArchived(session);
+  const title = `The orchestrator points you to ${session.name}`;
+  const text = archived ? `It is in the archive, on ${machine.name}.` : (session.notice ?? `${session.agentName} on ${machine.name}`);
+  pointedTo.set(key, toast({ kind: 'attention', title, text, action: { label: archived ? 'Open the archive' : 'Open', run: open } }, POINT_MS));
+  addActivity([{ tone: 'warning', text: title, detail: machine.name, ref: archived ? undefined : ref }]);
+  if (get().settings.notifications && (document.hidden || !document.hasFocus())) void notify(title, text, open);
+}
+
+/** Keep a session or a whole project out of the orchestrator's sight, or show it again. */
+export async function hideFromOrchestrator(req: HideRequest, name: string): Promise<void> {
+  try {
+    set({ orchestrator: await api.hideFromOrchestrator(req) });
+    toast(
+      req.hidden
+        ? { kind: 'success', title: `${name} is hidden from the orchestrator`, text: 'It can neither list it, read its screen nor change it.' }
+        : { kind: 'success', title: `The orchestrator can see ${name} again` },
+      5_000,
+    );
+  } catch (err) {
+    errorToast(req.hidden ? 'Could not hide it from the orchestrator' : 'Could not show it to the orchestrator', err);
+  }
 }
 
 function recordActivity(prev: MachineView[], next: MachineView[]): void {

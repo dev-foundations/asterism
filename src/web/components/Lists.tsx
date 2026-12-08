@@ -1,12 +1,12 @@
 import { ChevronDown, FolderClosed, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
-import { folderName, sessionTone } from '../lib/format.ts';
-import { allSessions, openSession, selectSession, useStore } from '../lib/store.ts';
+import { sessionTone } from '../lib/format.ts';
+import { allSessions, openSession, projectOf, selectSession, useStore } from '../lib/store.ts';
 import { refKey, sameRef, type SessionRef } from '../lib/workspace.ts';
 import { AgentMark } from './icons.tsx';
 import { sessionMenuItems } from './sessionMenu.tsx';
-import { SessionDot, SessionPill, useMenu } from './ui.tsx';
+import { OrchestratorMarks, SessionDot, SessionPill, useMenu } from './ui.tsx';
 
 type Filter = 'all' | 'running' | 'attention' | 'idle' | 'stopped';
 
@@ -48,7 +48,7 @@ export function SessionList({ selected }: { selected?: SessionRef }) {
     const map = new Map<string, { machine: MachineView; session: SessionInfo }[]>();
     for (const it of items) {
       if (!matches(filter, it.session, it.machine) || !textMatch(q, it.session, it.machine)) continue;
-      const g = it.session.group || folderName(it.session.cwd);
+      const g = projectOf(it.session);
       map.set(g, [...(map.get(g) ?? []), it]);
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' }));
@@ -114,6 +114,7 @@ export function SessionList({ selected }: { selected?: SessionRef }) {
                           {machine.isLocal ? ' (local)' : ''}
                         </div>
                       </div>
+                      <OrchestratorMarks machineId={machine.id} session={session} />
                       <SessionPill session={session} machine={machine} />
                     </button>
                   );

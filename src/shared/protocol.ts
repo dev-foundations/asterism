@@ -21,6 +21,8 @@ export interface AgentInfo {
   available: boolean;
   resolvedPath?: string;
   version?: string;
+  /** A new session of it can be given a first message (Claude Code and Codex; 0.9.0 and later). */
+  prompt?: boolean;
 }
 
 export interface TailscaleSelf {
@@ -48,9 +50,12 @@ export interface OsInfo {
  * What a host can do beyond protocol 1, so a hub can manage machines on older versions:
  * `archive` = POST sessions/:id/archive and /restore (0.5.0 and later);
  * `files` = GET /host/v1/files and POST /host/v1/files/resolve, for previews (0.7.0 and later);
- * `resume` = POST sessions/:id/restart takes {mode} and agent sessions carry `resume` (0.7.0 and later).
+ * `resume` = POST sessions/:id/restart takes {mode} and agent sessions carry `resume` (0.7.0 and later);
+ * `screen` = GET sessions/:id/screen, the last lines a session shows, as text (0.9.0 and later);
+ * `prompt` = POST sessions takes `prompt`, an agent's first message, and every argument reaches a
+ * batch file (an npm claude.cmd) exactly as it was written (0.9.0 and later).
  */
-export type HostFeature = 'archive' | 'files' | 'resume';
+export type HostFeature = 'archive' | 'files' | 'resume' | 'screen' | 'prompt';
 
 export interface HostInfo {
   app: typeof APP_ID;
@@ -115,9 +120,33 @@ export interface SessionInfo {
    * list has stayed up; if that ends at once too, the agent itself could not start, and it is kept.
    */
   resumeFailedAt?: number;
+  /** The first message the session was created with (hosts from 0.9.0 on). It is sent once, at creation. */
+  prompt?: string;
 }
 
 export type ResumeMode = 'exact' | 'list' | 'fresh';
+
+export type SessionTone = 'attention' | 'busy' | 'idle' | 'exited' | 'starting' | 'offline';
+
+/** One status for lists: attention beats activity; a machine that is not online hides the rest. */
+export function sessionTone(s: Pick<SessionInfo, 'status' | 'activity' | 'attention'>, machineOnline = true): SessionTone {
+  if (!machineOnline) return 'offline';
+  if (s.status === 'exited') return 'exited';
+  if (s.status === 'starting') return 'starting';
+  if (s.attention) return 'attention';
+  return s.activity === 'busy' ? 'busy' : 'idle';
+}
+
+/** The last folder of a path, Windows or POSIX. */
+export function folderName(p: string): string {
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
+/** The project a session is listed under: the one it was given, else its folder's name. */
+export function projectOf(s: Pick<SessionInfo, 'group' | 'cwd'>): string {
+  return s.group || folderName(s.cwd);
+}
 
 /**
  * POST sessions/:id/restart. `resume`: continue the session's conversation; `new`: start a new
@@ -149,6 +178,48 @@ export interface CreateSessionRequest {
   cols?: number;
   rows?: number;
   persistent?: boolean;
+  /**
+   * An agent's first message (hosts with the `prompt` feature). It is passed as the last
+   * argument, as `claude "fix the tests"` takes it, once: no later launch of the session repeats it.
+   */
+  prompt?: string;
+}
+
+export const PROMPT_MAX = 4_000;
+
+/** A first prompt as it is passed on: line breaks as \n, nothing blank around it. */
+export function normalizePrompt(text: string): string {
+  return text.replace(/\r\n?/g, '\n').trim();
+}
+
+/**
+ * Why a first prompt cannot be an agent's first message, or undefined when it can. It travels
+ * as one command-line argument, so nothing may read it as something else: an option (-p,
+ * --dangerously-skip-permissions), a command of the agent's program (one bare word: update,
+ * logout), or what agents give a meaning of their own at the start of a message (/command,
+ * !shell command, #, &).
+ */
+export function promptProblem(prompt: string): string | undefined {
+  if (prompt.length > PROMPT_MAX) return `The first prompt is too long: ${prompt.length} characters, and at most ${PROMPT_MAX} fit`;
+  if (/[\x00-\x08\x0b-\x1f\x7f]/.test(prompt)) return 'The first prompt has control characters; only line breaks and tabs can be passed';
+  if (/^[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(prompt)) {
+    return `The first prompt must start with a letter or a digit, not with "${prompt[0]}": the agent's program could read that as an option or a command`;
+  }
+  if (/^[A-Za-z0-9_-]+$/.test(prompt)) return "The first prompt must be a sentence, not one word: the agent's program could read one word as a command of its own";
+  return undefined;
+}
+
+/** GET sessions/:id/screen?lines=N (hosts with the `screen` feature). */
+export interface SessionScreen {
+  /** The last lines of what the session shows, joined with \n. */
+  text: string;
+  lines: number;
+  /** How many lines there were to take them from. */
+  totalLines: number;
+  /** Fewer lines than asked for were kept, to stay within the size limit. */
+  clipped: boolean;
+  /** The program draws full-screen (the alternate screen): only that view exists, no scrollback. */
+  alternate: boolean;
 }
 
 export interface UpdateSessionRequest {
@@ -278,12 +349,63 @@ export interface MachineView {
 export interface HubState {
   machines: MachineView[];
   localMachineId: string;
+  orchestrator?: OrchestratorView;
 }
 
 export type HubEvent =
   | { type: 'state'; state: HubState }
   | { type: 'machine'; machine: MachineView }
-  | { type: 'machine-removed'; id: string };
+  | { type: 'machine-removed'; id: string }
+  | { type: 'orchestrator'; orchestrator: OrchestratorView }
+  /** The orchestrator asks every open window to show this session. */
+  | { type: 'show-session'; machineId: string; sessionId: string };
+
+// ---------------------------------------------------------------- orchestrator
+// An agent the user asks about their sessions, through `asterism mcp` (see docs/SECURITY.md).
+
+/** `read`: see sessions and their screens. `manage`: also start, rename, stop, archive, resume and delete them. */
+export type OrchestratorLevel = 'off' | 'read' | 'manage';
+
+/** What the orchestrator did to a session, and when; shown next to it. */
+export interface OrchestratorMark {
+  created?: number;
+  stopped?: number;
+  archived?: number;
+}
+
+/** A session as the orchestrator's lists name it: `<machine id>/<session id>`. */
+export function sessionKey(machineId: string, sessionId: string): string {
+  return `${machineId}/${sessionId}`;
+}
+
+export interface OrchestratorView {
+  level: OrchestratorLevel;
+  /** The machines (names or ids, as config.json lists them) where it may start sessions. */
+  createOn: string[];
+  /** Sessions (session keys) and projects (names) it can neither list, read nor change. */
+  hiddenSessions: string[];
+  hiddenProjects: string[];
+  /** By session key. */
+  marks: Record<string, OrchestratorMark>;
+}
+
+/** PUT /api/orchestrator/hidden: hide a session or a whole project from the orchestrator, or show it again. */
+export interface HideRequest {
+  machineId?: string;
+  sessionId?: string;
+  project?: string;
+  hidden: boolean;
+}
+
+/** Is this session out of the orchestrator's sight, by itself or through its project? */
+export function hiddenFromOrchestrator(
+  view: Pick<OrchestratorView, 'hiddenSessions' | 'hiddenProjects'> | undefined,
+  machineId: string,
+  s: Pick<SessionInfo, 'id' | 'group' | 'cwd'>,
+): boolean {
+  if (!view) return false;
+  return view.hiddenSessions.includes(sessionKey(machineId, s.id)) || view.hiddenProjects.includes(projectOf(s));
+}
 
 /**
  * One of: a pairing code; a host (Tailscale name or IP) alone, for which the hub asks that

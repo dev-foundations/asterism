@@ -1,8 +1,9 @@
-import { X } from 'lucide-react';
+import { Bot, EyeOff, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import type { MachineView, SessionInfo } from '../../shared/protocol.ts';
+import { hiddenFromOrchestrator, sessionKey, type MachineView, type SessionInfo } from '../../shared/protocol.ts';
 import { MACHINE_LABEL, TONE_LABEL, TONE_PILL, sessionTone } from '../lib/format.ts';
+import { markText, useStore } from '../lib/store.ts';
 
 export function Modal({
   title,
@@ -186,6 +187,31 @@ export function SessionPill({ session, machine, compact }: { session: SessionInf
 export function SessionDot({ session, machine }: { session: SessionInfo; machine?: MachineView }) {
   const tone = sessionTone(session, machine);
   return <span className={`dot ${tone}`} title={TONE_LABEL[tone]} role="img" aria-label={TONE_LABEL[tone]} />;
+}
+
+/**
+ * Beside a session's name: what the orchestrator did to it (started, stopped or archived it),
+ * and that it is hidden from the orchestrator. Nothing at all for any other session.
+ */
+export function OrchestratorMarks({ machineId, session }: { machineId: string; session: SessionInfo }) {
+  const view = useStore((s) => s.orchestrator);
+  const did = markText(view.marks[sessionKey(machineId, session.id)]);
+  const hidden = hiddenFromOrchestrator(view, machineId, session);
+  if (!did && !hidden) return null;
+  return (
+    <span className="orch-marks">
+      {did && (
+        <span className="orch-mark" title={did} role="img" aria-label={did}>
+          <Bot size={13} />
+        </span>
+      )}
+      {hidden && (
+        <span className="orch-mark" title="Hidden from the orchestrator" role="img" aria-label="Hidden from the orchestrator">
+          <EyeOff size={13} />
+        </span>
+      )}
+    </span>
+  );
 }
 
 export function MachinePill({ machine }: { machine: MachineView }) {

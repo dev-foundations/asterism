@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Ellipsis,
+  EyeOff,
   FolderClosed,
   Monitor,
   PanelLeftClose,
@@ -41,8 +42,11 @@ import {
   deleteSession,
   exportTranscript,
   focusActivePaneSoon,
+  isHiddenFromOrchestrator,
   machineById,
+  markText,
   openSession,
+  orchestratorMark,
   projectOf,
   offersResume,
   restartSession,
@@ -60,8 +64,8 @@ import { beginLayoutDrag, endLayoutDrag } from '../lib/terminal.ts';
 import { leaves, refKey, sameRef, type SessionRef } from '../lib/workspace.ts';
 import { AgentMark, OsGlyph } from './icons.tsx';
 import { textMatch } from './Lists.tsx';
-import { sessionMenuItems } from './sessionMenu.tsx';
-import { SessionDot, SessionPill, useMenu, useNow, type MenuItem } from './ui.tsx';
+import { projectOrchestratorItems, sessionMenuItems } from './sessionMenu.tsx';
+import { OrchestratorMarks, SessionDot, SessionPill, useMenu, useNow, type MenuItem } from './ui.tsx';
 
 // ------------------------------------------------------------------ panel frame
 
@@ -236,11 +240,12 @@ export function SessionTreeActions() {
 }
 
 /** The right-click menu of a machine or project heading. */
-function groupMenu(newSession: () => void, canCreate: boolean, items: SessionItem[], where: string): MenuItem[] {
+function groupMenu(newSession: () => void, canCreate: boolean, items: SessionItem[], where: string, project?: string): MenuItem[] {
   const stopped = stoppedArchivable(items).length;
   return [
     { label: `New session ${where}`, icon: <Plus size={15} />, disabled: !canCreate, onSelect: newSession },
     { label: `Archive stopped sessions (${stopped})`, icon: <Archive size={15} />, disabled: stopped === 0, onSelect: () => void archiveStopped(items) },
+    ...(project === undefined ? [] : projectOrchestratorItems(project)),
   ];
 }
 
@@ -249,6 +254,7 @@ export function SessionTree() {
   const machines = useStore((s) => s.machines);
   const tabs = useStore((s) => s.tabs);
   const current = useStore((s) => activeRef(s));
+  const hiddenProjects = useStore((s) => s.orchestrator.hiddenProjects);
   const grouping = useLayout((s) => s.grouping);
   const [q, setQ] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -289,6 +295,7 @@ export function SessionTree() {
         >
           <AgentMark agentId={session.agentId} kind={session.agentKind} size={15} />
           <span className="label">{session.name}</span>
+          <OrchestratorMarks machineId={machine.id} session={session} />
           {withMachine && <span className="where">{machine.name}</span>}
           <SessionDot session={session} machine={machine} />
         </button>
@@ -358,12 +365,17 @@ export function SessionTree() {
         const newSession = () => showDialog({ kind: 'new-session', machineId: latest.machine.id, cwd: latest.session.cwd, group: name, target: { kind: 'tab' } });
         return (
           <div className="tree-group" key={key}>
-            <div className="tree-group-header" onContextMenu={(e) => menu.open(e, groupMenu(newSession, online, list, `in ${name}`))}>
+            <div className="tree-group-header" onContextMenu={(e) => menu.open(e, groupMenu(newSession, online, list, `in ${name}`, name))}>
               <button className="tree-group-toggle" aria-expanded={!isCollapsed} onClick={() => toggle(key)} title={latest.session.cwd}>
                 <ChevronRight size={14} className="chev" />
                 <FolderClosed size={13} />
                 <span className="name">{name}</span>
                 <span className="tag">{list.length}</span>
+                {hiddenProjects.includes(name) && (
+                  <span className="orch-mark" title="Hidden from the orchestrator" role="img" aria-label="Hidden from the orchestrator">
+                    <EyeOff size={13} />
+                  </span>
+                )}
               </button>
               <button className="icon-btn tiny" aria-label={`New session in ${name}`} title={`New session in ${name}`} disabled={!online} onClick={newSession}>
                 <Plus size={14} />
@@ -484,9 +496,12 @@ function ActivityList({ items }: { items: ActivityItem[] }) {
 
 function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef; session: SessionInfo; machine?: MachineView }) {
   const menu = useMenu();
+  const orchestrator = useStore((s) => s.orchestrator);
   const online = machine?.status === 'online';
   const running = session.status !== 'exited';
   const blocker = archiveBlocker(machine);
+  // Said only of a session the orchestrator touched or cannot see.
+  const orchestratorFacts = [markText(orchestratorMark(sessionRef, orchestrator)), isHiddenFromOrchestrator(sessionRef.machineId, session, orchestrator) ? 'Hidden from the orchestrator' : undefined].filter(Boolean);
   return (
     <div className="session-card">
       <div className="session-card-head">
@@ -544,6 +559,12 @@ function SessionCard({ sessionRef, session, machine }: { sessionRef: SessionRef;
             <Pencil size={13} />
           </button>
         </dd>
+        {orchestratorFacts.length > 0 && (
+          <>
+            <dt>Orchestrator</dt>
+            <dd>{orchestratorFacts.join(' · ')}</dd>
+          </>
+        )}
       </dl>
       <div className="session-card-actions">
         {running ? (

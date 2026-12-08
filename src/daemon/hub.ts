@@ -341,6 +341,17 @@ export class MachineLink extends EventEmitter<{ changed: [] }> {
     return res;
   }
 
+  /** A session as a request has just returned it: known here at once, before its event arrives. */
+  remember(session: SessionInfo): void {
+    this.sessions.set(session.id, session);
+    this.emit('changed');
+  }
+
+  /** A session a request has just deleted. */
+  forget(sessionId: string): void {
+    if (this.sessions.delete(sessionId)) this.emit('changed');
+  }
+
   openAttach(sessionId: string, search: string): WebSocket {
     return new WebSocket(`ws://${hostForUrl(this.record.host)}:${this.record.port}/host/v1/sessions/${encodeURIComponent(sessionId)}/attach${search}`, {
       headers: { authorization: `Bearer ${this.record.token}` },

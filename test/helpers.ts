@@ -45,6 +45,10 @@ export async function startTestDaemon(
     agents?: Record<string, unknown>[];
     /** Where the daemon reads Claude Code's and Codex's records (see fakeAgentProfiles). */
     agentHome?: string;
+    /** More settings for config.json (e.g. `orchestrator`, or the `port` an `asterism` command will look for). */
+    config?: Record<string, unknown>;
+    /** The features this machine says it has, as one on an older version would. */
+    hostFeatures?: StartOptions['hostFeatures'];
   } = {},
 ): Promise<TestDaemon> {
   const home = opts.home ?? fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-test-'));
@@ -61,6 +65,7 @@ export async function startTestDaemon(
           opts.shell ?? TEST_SHELL,
           ...(opts.agents ?? []),
         ],
+        ...opts.config,
       }),
     );
   }
@@ -72,6 +77,7 @@ export async function startTestDaemon(
     testIdentity: opts.testIdentity,
     observeApi: opts.observeApi,
     agentHome: opts.agentHome,
+    hostFeatures: opts.hostFeatures,
   });
   let closed = false;
   const close = async () => {

@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.9.0 — 2026-12-08
+
+- **Ask one of your agents about the others: the orchestrator.** Instead of looking at
+  each session yourself, ask an agent *how are my sessions doing?*, *which ones need me?*,
+  *archive the ones that have finished*, or *tell me when this one is done*. It is off
+  until you turn it on in `config.json` on the PC you work from, at one of two levels.
+  With `read`, an agent that runs `asterism mcp` (Claude Code, Codex or any MCP client)
+  lists your machines and sessions, reads what a session shows, waits for one to change
+  and points you to it. With `manage` it also starts agent sessions with their first
+  message, on the machines you list, and renames, moves, stops, archives, restores,
+  resumes and deletes sessions. See INSTALL.md, *The orchestrator*.
+- **Security: read SECURITY.md, *The orchestrator*, before you turn it on.** What your
+  sessions show goes to the orchestrating agent's AI provider when it reads them. It is a
+  fixed list of twelve tools, never the hub API. It cannot type into a running session or
+  answer what it asks, stop or archive a session that is working, delete one that is not
+  archived, start a shell, or start anything on a machine you did not list. The first
+  message of a session it starts is the one text that reaches an agent without your
+  keyboard: where an agent profile turns the permission prompts off, that is as good as
+  running commands there. A program that already runs as you on that PC is not held back
+  by any of this.
+- **Hide from the orchestrator**, in a session's menu, and the eye next to a project on
+  the Projects page: a hidden session or project is neither listed, read nor changed by
+  it. The items appear once the orchestrator is on.
+- **Settings → Orchestrator** shows the level, where it may start sessions and what is
+  hidden, and follows `config.json` without a restart. Sessions it started, stopped or
+  archived carry a mark in the lists and on the Archive page, and the activity feed says
+  what it did. A session it points you to is offered in a notice with **Open**; the window
+  stays where it was, so what you are typing does not land in another session.
+- Every call is written to `logs/orchestrator.log` with its arguments, never with what a
+  screen showed.
+- Other machines need no setting. One on 0.9.0 or later gives its screen directly and
+  takes a first message; an older one is read through its transcript and gets none.
+- For other hubs and tools: `GET /host/v1/sessions/:id/screen?lines=N` returns the last
+  lines a session shows as text, and `POST /host/v1/sessions` takes `prompt`, an agent's
+  first message (features `screen` and `prompt`).
+- Fix, on Windows: **arguments for an agent installed as a batch file reach it as
+  written.** An npm `claude.cmd` or `codex.cmd` is started through `cmd.exe`, which reads
+  the command line before the program does. An argument with a quote in it (from *Advanced
+  options* in New session, or a profile in `config.json`) could arrive changed, and what
+  followed the quote could run as a command of its own; `%NAME%` was replaced by that
+  variable's value. Arguments are now quoted for `cmd.exe` itself. One with a line break,
+  which `cmd.exe` would cut, is refused with a message that says so.
+
 ## 0.8.1 — 2026-12-07
 
 - **Several Windows accounts on one PC.** Each account can install its own Asterism: the

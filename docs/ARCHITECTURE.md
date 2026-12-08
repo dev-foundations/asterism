@@ -42,6 +42,7 @@ service, sign in, flash the taskbar, and match its title bar to the UI's theme.
 | The service runs as the signed-in user, started at sign-in | The CLIs keep your PATH, config, logins and credential stores, and Windows security applies as usual. On macOS a LaunchAgent in your login session: the login keychain (Claude Code's sign-in) and your privacy settings apply | A Windows service as SYSTEM (wrong user profile, needs CreateProcessAsUser and stored credentials); a macOS LaunchDaemon (no keychain, no login session) |
 | A fresh-terminal environment per session | Each session gets the persisted Machine and User variables from the registry plus the per-logon system values, as a newly opened Windows Terminal tab would. On macOS it gets what the user's login shell exports, as a new Terminal window would: `$SHELL -l -i` is run from a clean environment and prints `env -0` between markers (cached for a minute; launchd alone gives only `/usr/bin:/bin:/usr/sbin:/sbin`). This drops anything the service happened to inherit (for example `CLAUDECODE=1` or `GIT_EDITOR=true` when it was started from inside Claude Code), and picks up CLIs installed after the service started | Inheriting the service's environment |
 | Plain HTTP + WebSocket over Tailscale | WireGuard already encrypts and authenticates the network path; the service adds a per-machine bearer token and an optional Tailscale identity check (see SECURITY.md) | TLS with self-signed certificates; Tailscale Serve |
+| The orchestrator is a fixed list of tools behind a stdio bridge (`asterism mcp`), written by hand | The `uiToken` the bridge signs in with opens the whole hub API, so the bridge and the service each know the twelve tools and nothing else. Stdio needs no new listener and puts no token in an agent's settings. The protocol part is a few hundred lines, so there is no new dependency | A tool that passes requests on to the hub API; an MCP endpoint over HTTP in the service; an MCP SDK |
 
 ## Session lifecycle
 
@@ -74,7 +75,8 @@ conversations* below.
 - **Status.** `busy` means output that is not just the echo of a keystroke in the last
   2.5 s. `attention` means a BEL, OSC 9 or OSC 777 notification since the last keystroke.
   The title comes from OSC 0/2. These are standard terminal signals; the service never
-  scrapes the screen.
+  scrapes the screen. (The orchestrator's `read_screen` hands a screen's text to the agent
+  that asked for it; no status comes from that text.)
 - **Stop** closes the pseudoconsole, like closing a terminal window: on Windows every
   program attached to the console gets CTRL_CLOSE, on macOS and Linux the program gets
   SIGHUP. If it is still there after 5 s, the process tree (its process group on macOS and
@@ -106,12 +108,14 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   `GET|PATCH|DELETE sessions/:id`, `POST sessions/:id/restart` (`{mode: 'resume' | 'new'}`;
   no mode launches the saved command as before 0.7.0), `POST sessions/:id/terminate`,
   `POST sessions/:id/archive` (`{force}`; 409 `session-working` without it) and
-  `POST sessions/:id/restore`, `GET sessions/:id/transcript`, `GET fs?path=`,
+  `POST sessions/:id/restore`, `GET sessions/:id/transcript`,
+  `GET sessions/:id/screen?lines=N` (the last lines it shows, as text), `GET fs?path=`,
   `POST files/resolve` (`{candidates}`: the longest that is a file) and
   `GET|HEAD files?root&path[&only]` (one file of a folder, read-only, with byte ranges).
+  `POST sessions` also takes `prompt`, an agent's first message.
   WebSockets: `events` (hello + session changes) and `sessions/:id/attach?cols&rows`.
   `info.features` lists what a host can do beyond protocol 1 (`archive` from 0.5.0,
-  `files` and `resume` from 0.7.0), so
+  `files` and `resume` from 0.7.0, `screen` and `prompt` from 0.9.0), so
   a hub can manage machines on older versions without a protocol bump.
 - Attach socket: JSON text frames for control (`attached`, `reset`, `resize`, `session`,
   `exit` from the server; `input`, `resize`, `focus` from the client) and binary frames
@@ -122,6 +126,10 @@ Shared types live in [`src/shared/protocol.ts`](../src/shared/protocol.ts).
   workspace layout (tabs and splits) stored by the service, so it survives reloads and is
   shared between the desktop app and the browser. `POST /api/machines/:mid/previews`
   (`{candidates}`) resolves a file on that machine and returns its preview address.
+  `POST /api/orchestrator/tools/:name` (`{arguments, client}`, answered with `{text}`) is
+  the one route `asterism mcp` calls, and `PUT /api/orchestrator/hidden` is the UI's, for
+  what the orchestrator must not see. The `events` socket also sends `orchestrator` (the
+  level, what is hidden, the marks) and `show-session`.
 
 ## Resuming conversations
 
@@ -180,6 +188,78 @@ name one or bring their own (`resume` in `config.json`).
 Each preview is its own site, so the browser keeps the UI's cookie and storage away from
 it (see SECURITY.md). Images, video, PDFs and text are shown in the same frame, by the
 browser itself; the UI's own page loads nothing from a machine.
+
+## The orchestrator
+
+One of your agents can ask about the other sessions, and manage them if you allow it
+(what it may and may not do is in SECURITY.md). Three pieces:
+
+```
+ agent (Claude Code, Codex…)            asterism service on the PC you work from
+   │ MCP on stdin / stdout             ┌───────────────────────────────────────────┐
+   ▼                                   │                                           │
+ asterism mcp ── POST /api/orchestrator/tools/<name> ──► Orchestrator ── links ────┼──► machines
+ mcp.ts: decides nothing               │ 127.0.0.1, uiToken     orchestrator.ts:   │   (host API)
+                                       │                        every rule         │
+                                       └───────────────────────────────────────────┘
+```
+
+- **`asterism mcp`** ([`src/daemon/mcp.ts`](../src/daemon/mcp.ts)) is an MCP server on
+  stdin and stdout, written by hand: JSON-RPC, one message a line. It lists the tools of
+  [`orchestratorTools.ts`](../src/daemon/orchestratorTools.ts) and passes each call to the
+  local service, reading the port and the `uiToken` from `config.json` at every call. It
+  writes nothing, starts nothing and keeps no connection open. It speaks the revisions
+  with a handshake (`initialize`, 2024-11-05 to 2025-11-25) and the one without
+  (2026-07-28: every request names its version, and `server/discover` describes the
+  server). A call the client cancels, or a client that goes away, ends the request to the
+  service.
+- **The route.** `POST /api/orchestrator/tools/:name` hands the call to the
+  `Orchestrator` ([`orchestrator.ts`](../src/daemon/orchestrator.ts)). It reads the level
+  from `config.json` at that moment, checks the arguments against the tool's schema and
+  the tool's own rules, and then uses the hub's links to the machines, as the UI's
+  requests do. The answer is text for the agent: JSON for a list, a framed block for a
+  screen, a sentence for a change. A refusal is an HTTP error whose message says what the
+  user can do about it; the bridge passes it on as a failed tool call.
+- **States.** `needs_you`, `working`, `idle`, `starting`, `stopped`, `unreachable`, from
+  the function the UI's status pills use (`sessionTone` in `protocol.ts`). There is no
+  "finished": the tools say so, and the agent reads the screen to judge.
+- **Reading a screen.** `GET sessions/:id/screen?lines=N` (feature `screen`): the host
+  waits until the headless terminal has parsed what it received (`term.write('', cb)`),
+  then gives the last lines as plain text: scrollback and screen, or only the full-screen
+  view while the program draws on the alternate screen (Claude Code and Codex do, and
+  nothing lies above that view). At most 400 lines and 20,000 characters, cut from the
+  top. A host without the feature gives its whole transcript, and the hub cuts it the same
+  way.
+- **Lists** stay small enough to remain in the agent's conversation: at most 100 sessions
+  and about 36,000 characters an answer, with a line that says how many were left out.
+- **Waiting.** `wait_for_sessions` keeps its request open and looks again whenever a
+  machine reports a change (the hub's `machine` event); nothing polls. It answers at once
+  when a session is already in a wanted state, and with `met: false` when its time is up
+  (45 s unless asked otherwise, 300 s at most: clients end a tool call after a time of
+  their own).
+- **A first message.** `POST sessions` takes `prompt` (feature `prompt`). The host checks
+  it (`promptProblem`) and gives it to that launch only, as the last argument, after the
+  ones that choose the conversation (`claude --session-id <id> "<message>"`); the
+  session's saved arguments never hold it, so Resume cannot repeat it. A batch file (an npm
+  `claude.cmd`) is started through `cmd.exe`, which reads the command line before the
+  program does: `quoteBatchArg` doubles quotes and takes the meaning out of `%`, `cmd.exe`
+  runs with `/v:OFF`, and a line break is refused, so the message arrives as written and
+  nothing in it runs. The arguments typed in **New session** go the same way.
+- **Changes are known at once.** After a call that changes a session, the hub puts the
+  machine's answer into its own state (`MachineLink.remember`) without waiting for the
+  machine's event, so the next `list_sessions` already shows it.
+- **Marks and what is hidden** live in `orchestrator.json` on the hub, by
+  `<machine id>/<session id>`. A mark follows what happens next: the one for archiving
+  goes when the session is restored, the one for stopping when it runs again, and
+  everything about a session goes with the session. What a machine sent just before a
+  change can arrive after the answer that reported it, so a mark younger than 3 s is
+  judged a moment later.
+- **For the UI.** `state.orchestrator` and the `orchestrator` event carry the level,
+  `createOn`, what is hidden and the marks; `show-session` asks the open windows to offer
+  a session. `config.json` is watched (every 2 s), so a level edited by hand shows in an
+  open window.
+- **The log** is a second logger, on `logs/orchestrator.log`. A call's arguments go
+  there, and of what it learned only counts and ids: never text from a session.
 
 ## On macOS
 
@@ -268,3 +348,7 @@ Linux works like a Mac. What differs (`linux.ts`, `env.ts`, `install-linux.sh`,
   Node.js and node-pty built for musl.
 - **Sessions that survive a service restart**: move `SessionManager` into a separate
   long-lived process (the "pty host" pattern) behind the same interface.
+- **More for the orchestrator**: a tool is an entry in `orchestratorTools.ts` and a method
+  in `orchestrator.ts`. Typing into a running session and reaching the orchestrator from
+  another device were left out of this first version on purpose: each needs its own level
+  and its own rules in SECURITY.md first.

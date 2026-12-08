@@ -2554,6 +2554,44 @@ body.resizing .file-preview-frame {
   flex: none;
 }
 
+/* ------------------------------------------------------------------ the orchestrator */
+
+/* Beside a session's name: the orchestrator started, stopped or archived it, or cannot see it. */
+.orch-marks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.orch-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-faint);
+}
+
+.icon-btn.orch-hidden {
+  color: var(--warning-text);
+}
+
+/* Settings: the projects and sessions it cannot see, each with its way back. */
+.hidden-list {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+}
+
+.hidden-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hidden-item .grow {
+  min-width: 0;
+}
+
 /* ------------------------------------------------------------------ keyboard & motion */
 
 :where(button, a, [role='tab'], [role='separator'], [tabindex]):focus-visible {
